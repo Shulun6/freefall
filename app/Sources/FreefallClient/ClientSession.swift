@@ -10,6 +10,9 @@ public struct SessionConfig {
     public var targetApp: String?
     /// `screen` (default): stream the whole display. `app`: Private mode.
     public var captureMode: CaptureMode = .defaultMode
+    /// Override whether Drive mode restricts clicks to `targetApp`'s visible windows.
+    /// nil preserves the default (`captureMode.restrictsClicks(targetApp:)`).
+    public var restrictClicksToTarget: Bool? = nil
     /// Ask before sending, deleting, paying or entering credentials. Off: never ask.
     public var confirmations = true
     /// How long the confirmation pill waits before answering no. The brain's
@@ -178,7 +181,7 @@ public final class ClientSession {
         speakLive = config.speakLive
         self.overlay = overlay
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
-        executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
+        executor.restrictClicksToTarget = config.restrictClicksToTarget ?? config.captureMode.restrictsClicks(targetApp: config.targetApp)
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
         connection = BrainConnection(url: config.brainURL)
         history = FrameHistory(staleMs: config.staleMs)

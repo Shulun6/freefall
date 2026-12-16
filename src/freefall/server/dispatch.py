@@ -321,10 +321,12 @@ class WireSink(Executor):
         return result
 
 
+import os
+
 # Client refusals the planner can work around. Nothing was posted for any of
 # them, so another turn is safe. A safety denial, a failed post or anything
-# unknown still stops the task, and so does every refusal in Drive mode, where
-# the real pointer and keyboard are in play.
+# unknown still stops the task, and so does every refusal in Drive mode unless
+# FREEFALL_DRIVE_RECOVERY=1 opts in to pre-dispatch refusal recovery.
 RECOVERY_HINTS = {
     "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
     "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
@@ -338,8 +340,20 @@ RECOVERY_HINTS = {
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
 }
+DRIVE_RECOVERY_HINTS = {
+    "no_target_app": RECOVERY_HINTS["no_target_app"],
+    "open_not_found": RECOVERY_HINTS["open_not_found"],
+    "off_target_element": RECOVERY_HINTS["off_target_element"],
+    "element_disabled": RECOVERY_HINTS["element_disabled"],
+    "stale_target": "that element reference is stale after the UI changed. Look at the latest screenshot "
+    "and aim at a current element or coordinate.",
+}
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
+
+
+def _drive_recovery_enabled() -> bool:
+    return os.environ.get("FREEFALL_DRIVE_RECOVERY", "").strip().lower() in ("1", "true", "yes")
 
 
 def _cmd_serial(cmd_id) -> int:
@@ -351,9 +365,14 @@ def _cmd_serial(cmd_id) -> int:
 
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
-    if not isinstance(error, str) or mode not in ("background", "dry-run"):
+    if not isinstance(error, str):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    code = error.split(":")[0].strip()
+    if mode in ("background", "dry-run"):
+        return RECOVERY_HINTS.get(code)
+    if mode == "drive" and _drive_recovery_enabled():
+        return DRIVE_RECOVERY_HINTS.get(code)
+    return None
 
 
 def client_to_session(at, frame):

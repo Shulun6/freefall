@@ -26,6 +26,10 @@ enum Connect {
         }
         if capture == .app && args.app == nil { fail("--capture app needs --target-app NAME") }
         cfg.captureMode = capture
+        if args.flags.contains("restrict-clicks") {
+            if cfg.targetApp == nil { fail("--restrict-clicks needs --target-app NAME") }
+            cfg.restrictClicksToTarget = true
+        }
         if let c = args.options["confirmations"] { cfg.confirmations = (c != "off") }
         cfg.capture.maxFPS = Double(args.options["fps"] ?? "4") ?? 4
         cfg.capture.cropToTarget = !args.flags.contains("full-display")

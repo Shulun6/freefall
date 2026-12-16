@@ -111,8 +111,24 @@ public final class Executor {
             if let a = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, a <= 0 { continue }
             let owner = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
             if owner == own, let n = (w[kCGWindowNumber as String] as? NSNumber)?.intValue, ownClickThrough.contains(n) { continue }
-            out.append(StackedWindow(x: Double(b["X"] ?? 0), y: Double(b["Y"] ?? 0), w: Double(b["Width"] ?? 0), h: Double(b["Height"] ?? 0),
-                                     isTarget: owner == pid && owner != own, owner: w[kCGWindowOwnerName as String] as? String))
+            let x = Double(b["X"] ?? 0), y = Double(b["Y"] ?? 0)
+            let width = Double(b["Width"] ?? 0), height = Double(b["Height"] ?? 0)
+            let ownerName = w[kCGWindowOwnerName as String] as? String
+            let winName = w[kCGWindowName as String] as? String ?? ""
+            let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            // macOS 15 exposes two fullscreen click-through system overlay containers
+            // ("Notification Center" at layer 23 and "Dock" at layer 20 covering the full
+            // display from origin 0,0). Skip only those fullscreen backdrops so real
+            // banners, the visible Dock bar, UserNotificationCenter alerts (layer 8), and
+            // other apps' windows remain strictly blocking.
+            let isMacOS15FullscreenBackdrop =
+                x == 0 && y == 0 && width >= 800 && height >= 600 && (
+                    (ownerName == "Notification Center" && layer == 23 && winName == "Notification Center") ||
+                    (ownerName == "Dock" && layer == 20 && winName == "Dock")
+                )
+            if isMacOS15FullscreenBackdrop { continue }
+            out.append(StackedWindow(x: x, y: y, w: width, h: height,
+                                     isTarget: owner == pid && owner != own, owner: ownerName))
         }
         return out
     }

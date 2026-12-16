@@ -172,6 +172,9 @@ import Testing
         var screenWithTarget = c
         screenWithTarget.targetApp = "FixtureApp"
         #expect(ClientSession(config: screenWithTarget).executor.restrictClicksToTarget == false)
+        var screenWithExplicitGuard = screenWithTarget
+        screenWithExplicitGuard.restrictClicksToTarget = true
+        #expect(ClientSession(config: screenWithExplicitGuard).executor.restrictClicksToTarget == true)
         var drive = c
         drive.mode = .drive
         #expect(drive.interruptsOnInput)  // Drive and Dry-run still stop when you touch the mouse
@@ -289,6 +292,37 @@ import Testing
         #expect(refused([row(other, layer: 3, 150, 150, 100, 80, number: 42), base], 200, 200, clickThrough: [42]))
         // Nothing under the point (desktop): refused.
         #expect(refused([base], 50, 50))
+    }
+
+    /// macOS 15 exposes fullscreen click-through system containers for Notification Center
+    /// (layer 23) and Dock (layer 20). Skip only those fullscreen backdrops; real banners,
+    /// the visible Dock bar, and UserNotificationCenter privacy dialogs must still block.
+    @Test func clickStackSkipsMacOS15FullscreenBackdropsButKeepsRealOverlays() {
+        let target: Int32 = 500, other: Int32 = 600, own: Int32 = 700
+        func namedRow(_ pid: Int32, layer: Int, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat,
+                      owner: String, title: String = "") -> [String: Any] {
+            var r = row(pid, layer: layer, x, y, w, h, name: owner)
+            r[kCGWindowName as String] = title
+            return r
+        }
+        func refused(_ info: [[String: Any]], _ x: Double, _ y: Double) -> Bool {
+            let stack = Executor.clickStack(info, target: target, own: own, ownClickThrough: [], ownTakingClicks: [])
+            return CaptureSource.offWindow([OSEvent(.mouseDown, x: x, y: y)], stack: stack, pointer: (0, 0)) != nil
+        }
+        let base = namedRow(target, layer: 0, 100, 100, 600, 500, owner: "Doubao", title: "Deck")
+        let ncBackdrop = namedRow(other, layer: 23, 0, 0, 1024, 768, owner: "Notification Center", title: "Notification Center")
+        let dockBackdrop = namedRow(other, layer: 20, 0, 0, 1024, 768, owner: "Dock", title: "Dock")
+        // Fullscreen click-through backdrops do not block clicks on target.
+        #expect(!refused([ncBackdrop, dockBackdrop, base], 300, 300))
+        // Real UserNotificationCenter privacy dialog (layer 8) still blocks.
+        let alert = namedRow(other, layer: 8, 382, 105, 260, 328, owner: "UserNotificationCenter", title: "")
+        #expect(refused([ncBackdrop, dockBackdrop, alert, base], 450, 250))
+        #expect(!refused([ncBackdrop, dockBackdrop, alert, base], 200, 500))
+        // Real Notification Center banner and visible Dock bar still block.
+        let banner = namedRow(other, layer: 23, 600, 32, 340, 80, owner: "Notification Center", title: "")
+        let dockBar = namedRow(other, layer: 20, 0, 520, 1024, 60, owner: "Dock", title: "")
+        #expect(refused([banner, base], 650, 105))
+        #expect(refused([dockBar, base], 300, 550))
     }
 
     /// End to end through the executor: a floating panel from another pid
