@@ -1001,38 +1001,4 @@ import Testing
         #expect(stack[1].isTarget == true)  // Doubao main window
         #expect(stack[2].isTarget == false) // External app still blocked
     }
-
-    @Test func driveModeBlocksSystemConsentDialogsInBothTargetedAndFullscreenModes() {
-        let display = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1000, heightPt: 800, scale: 1)
-        let mapping = Mapping(shotW: 1000, shotH: 800, display: display)
-        let sysWindow = StackedWindow(x: 350, y: 250, w: 300, h: 200, isTarget: false, owner: "UserNotificationCenter")
-        let appWindow = StackedWindow(x: 0, y: 0, w: 1000, h: 800, isTarget: true, owner: "Doubao")
-
-        // Fullscreen mode (allow_fullscreen=true, targetApp=nil, restrictClicksToTarget=false)
-        let fsPoster = RecordingPoster()
-        let fsEx = Executor(mode: .drive, targetApp: nil, poster: fsPoster)
-        fsEx.restrictClicksToTarget = false
-        fsEx.screenWindowStack = { [sysWindow, appWindow] }
-        let blockedFS = fsEx.execute(.click(x: 500, y: 350, button: .left, count: 1), mapping: mapping)
-        #expect(blockedFS.ok == false)
-        #expect(blockedFS.via == "none")
-        #expect(blockedFS.error?.hasPrefix("system_dialog_blocked:") == true)
-        #expect(fsEx.postedCount == 0)
-
-        // Clicking unobscured area in fullscreen mode still succeeds
-        let okFS = fsEx.execute(.click(x: 100, y: 100, button: .left, count: 1), mapping: mapping)
-        #expect(okFS.ok == true)
-        #expect(okFS.via == "hid-events")
-        #expect(fsEx.postedCount > 0)
-
-        // Targeted mode also reports system_dialog_blocked with via=none
-        let tgtPoster = RecordingPoster()
-        let tgtEx = Executor(mode: .drive, targetApp: "Doubao", poster: tgtPoster)
-        tgtEx.windowStack = { [sysWindow, appWindow] }
-        let blockedTgt = tgtEx.execute(.click(x: 500, y: 350, button: .left, count: 1), mapping: mapping)
-        #expect(blockedTgt.ok == false)
-        #expect(blockedTgt.via == "none")
-        #expect(blockedTgt.error?.hasPrefix("system_dialog_blocked:") == true)
-        #expect(tgtEx.postedCount == 0)
-    }
 }

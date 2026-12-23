@@ -136,7 +136,7 @@ def test_wire_sink_structured_input_emitted_contract(monkeypatch, tmp_path):
             s.telemetry = Telemetry(run_dir, s.clock, session_id=s.id)
             await send(ws, "input.text.append", text="press shortcut")
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            result_item = {"cmd_id": c["cmd_id"], "at": 1, "ok": False, "error": "system_dialog_blocked: blocked"}
+            result_item = {"cmd_id": c["cmd_id"], "at": 1, "ok": False, "error": "off_target_window: blocked"}
             if via_value is not None:
                 result_item["observed"] = {"via": via_value}
             await send(ws, "computer.command.results", results=[result_item])

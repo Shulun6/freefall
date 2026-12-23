@@ -95,57 +95,6 @@ public final class Executor {
         return Self.clickStack(info, targets: targets, own: self.ownPID, ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks)
     }
 
-    /// Fullscreen drive mode: every on-screen window that can take the click now,
-    /// front to back, used to block clicks onto macOS system consent/security dialogs
-    /// even when `restrictClicksToTarget` is false. Replaceable in tests.
-    public lazy var screenWindowStack: () -> [StackedWindow] = { [unowned self] in
-        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            return []
-        }
-        let own = OwnWindows.snapshot()
-        return Self.clickStack(info, targets: [], own: self.ownPID, ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks)
-    }
-
-    /// System security / TCC consent dialog owners that automation must never click
-    /// (even in fullscreen drive mode).
-    public static let protectedSystemDialogOwners: Set<String> = [
-        "usernotificationcenter",
-        "coreservicesuiagent",
-        "securityagent",
-        "universalaccessauthwarn",
-        "authagent",
-        "screencaptureprivacyalert",
-    ]
-
-    public static func isProtectedSystemDialog(owner: String?) -> Bool {
-        guard let trimmed = owner?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-            return false
-        }
-        return protectedSystemDialogOwners.contains(trimmed.lowercased())
-    }
-
-    /// Returns the frontmost protected macOS system consent/security dialog window
-    /// under any planned pointer-acting event, or nil if safe.
-    static func systemDialogBlocker(
-        _ planned: [OSEvent],
-        stack: [StackedWindow],
-        pointer: (x: Double, y: Double)
-    ) -> StackedWindow? {
-        for e in planned {
-            let p: (x: Double, y: Double)
-            switch e.kind {
-            case .mouseDown, .mouseUp, .scroll:
-                if let x = e.x, let y = e.y { p = (x, y) } else if e.kind == .mouseDown { p = pointer } else { continue }
-            default:
-                continue
-            }
-            if let top = stack.first(where: { $0.contains(p.x, p.y) }), isProtectedSystemDialog(owner: top.owner) {
-                return top
-            }
-        }
-        return nil
-    }
-
     /// The windows a HID click can land on, front to back, from
     /// CGWindowListCopyWindowInfo rows (already front to back, all layers):
     /// floating panels, banners, the Dock, menus and popovers count like any
@@ -292,46 +241,17 @@ public final class Executor {
                                planned: planned, cursor: cursor)
         case .drive:
             // A release without a point (`release_mouse`) always goes through.
-            let hasPointerAction = planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) })
-            if hasPointerAction {
-                let ptr = pointerLocation()
-                if targetApp != nil, restrictClicksToTarget {
-                    // HID events land on the frontmost window under the point:
-                    // refuse system consent dialogs and any window outside the target app family.
-                    guard let stack = windowStack() else {
-                        return ExecOutcome(ok: false, error: "no_target_app", via: "none", planned: planned, cursor: cursor)
-                    }
-                    if let sys = Self.systemDialogBlocker(planned, stack: stack, pointer: ptr) {
-                        var out = ExecOutcome(
-                            ok: false,
-                            error: "system_dialog_blocked: macOS system permission or security dialog cannot be clicked",
-                            via: "none",
-                            planned: planned,
-                            cursor: cursor
-                        )
-                        out.localNote = sys.owner.map { "Blocked system dialog (\($0))" } ?? "Blocked system dialog"
-                        return out
-                    }
-                    if let off = CaptureSource.offTarget(planned, stack: stack, pointer: ptr) {
-                        let msg = Self.offTarget(app: targetApp ?? "the target app", blocker: off.blocker)
-                        var out = ExecOutcome(ok: false, error: msg.error, via: "none", planned: planned, cursor: cursor)
-                        out.localNote = msg.localNote
-                        return out
-                    }
-                } else {
-                    // Even in fullscreen drive mode, never allow clicks onto macOS system consent/security dialogs.
-                    let stack = screenWindowStack()
-                    if let sys = Self.systemDialogBlocker(planned, stack: stack, pointer: ptr) {
-                        var out = ExecOutcome(
-                            ok: false,
-                            error: "system_dialog_blocked: macOS system permission or security dialog cannot be clicked",
-                            via: "none",
-                            planned: planned,
-                            cursor: cursor
-                        )
-                        out.localNote = sys.owner.map { "Blocked system dialog (\($0))" } ?? "Blocked system dialog"
-                        return out
-                    }
+            if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }) {
+                // HID events land on the frontmost window under the point:
+                // refuse any where that is not the target app family's.
+                guard let stack = windowStack() else {
+                    return ExecOutcome(ok: false, error: "no_target_app", via: "none", planned: planned, cursor: cursor)
+                }
+                if let off = CaptureSource.offTarget(planned, stack: stack, pointer: pointerLocation()) {
+                    let msg = Self.offTarget(app: targetApp ?? "the target app", blocker: off.blocker)
+                    var out = ExecOutcome(ok: false, error: msg.error, via: "none", planned: planned, cursor: cursor)
+                    out.localNote = msg.localNote
+                    return out
                 }
             }
             let t = clock.now()
