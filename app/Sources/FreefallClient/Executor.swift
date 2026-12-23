@@ -24,9 +24,13 @@ public struct ExecOutcome: Sendable {
     /// `point #N`: the element's frame now (global points), for the overlay.
     /// Local only, never sent.
     public var area: CGRect?
+    /// True ONLY when this failure is proven to have been refused BEFORE any
+    /// OS input, AX mutation, NSWorkspace launch, or NSPasteboard change was initiated.
+    /// Default false (fail-closed) so timeouts or partial side effects are never misclassified.
+    public var preDispatchRefusal: Bool
 
     public init(ok: Bool, error: String? = nil, via: String, postedAt: Double? = nil, observed: [String: String] = [:],
-                planned: [OSEvent] = [], cursor: CGPoint? = nil)
+                planned: [OSEvent] = [], cursor: CGPoint? = nil, preDispatchRefusal: Bool = false)
     {
         self.ok = ok
         self.error = error
@@ -35,10 +39,14 @@ public struct ExecOutcome: Sendable {
         self.observed = observed
         self.planned = planned
         self.cursor = cursor
+        self.preDispatchRefusal = preDispatchRefusal
     }
 
     public var observedJSON: JSONValue {
         var o: [String: JSONValue] = ["via": .string(via)]
+        if preDispatchRefusal {
+            o["pre_dispatch_refusal"] = .bool(true)
+        }
         for (k, v) in observed { o[k] = .string(v) }
         return .object(o)
     }
@@ -208,10 +216,10 @@ public final class Executor {
         selectedAll = nil
         // Guide never acts: refused before planning, so nothing is posted or held.
         if mode == .guide && !cmd.isGuideSafe {
-            return ExecOutcome(ok: false, error: Self.guideRefusal, via: "none")
+            return ExecOutcome(ok: false, error: Self.guideRefusal, via: "none", preDispatchRefusal: true)
         }
         if cmd.element != nil {  // only executeElement acts on table ids
-            return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
+            return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none", preDispatchRefusal: true)
         }
         if case .open(let name) = cmd { return open(name) }
         // The picture travels with the wire command; the session calls copyPicture.
@@ -221,7 +229,7 @@ public final class Executor {
         do {
             planned = try EventPlanner.plan(cmd, mapping: mapping, held: &planHeld)
         } catch {
-            return ExecOutcome(ok: false, error: "no_frame_mapping", via: "none")
+            return ExecOutcome(ok: false, error: "no_frame_mapping", via: "none", preDispatchRefusal: true)
         }
         let cursor: CGPoint? = cmd.point.flatMap { p in
             mapping.map { m in let g = m.toGlobal(Double(p.x), Double(p.y)); return CGPoint(x: g.x, y: g.y) }
@@ -245,11 +253,11 @@ public final class Executor {
                 // HID events land on the frontmost window under the point:
                 // refuse any where that is not the target app family's.
                 guard let stack = windowStack() else {
-                    return ExecOutcome(ok: false, error: "no_target_app", via: "none", planned: planned, cursor: cursor)
+                    return ExecOutcome(ok: false, error: "no_target_app", via: "none", planned: planned, cursor: cursor, preDispatchRefusal: true)
                 }
                 if let off = CaptureSource.offTarget(planned, stack: stack, pointer: pointerLocation()) {
                     let msg = Self.offTarget(app: targetApp ?? "the target app", blocker: off.blocker)
-                    var out = ExecOutcome(ok: false, error: msg.error, via: "none", planned: planned, cursor: cursor)
+                    var out = ExecOutcome(ok: false, error: msg.error, via: "none", planned: planned, cursor: cursor, preDispatchRefusal: true)
                     out.localNote = msg.localNote
                     return out
                 }
@@ -294,7 +302,9 @@ public final class Executor {
     }
 
     func background(_ cmd: Command, planned: [OSEvent], planHeld: HeldState, cursor: CGPoint?, selection: SelectedAll?) -> ExecOutcome {
-        func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor) }
+        func fail(_ why: String, preDispatch: Bool = false) -> ExecOutcome {
+            ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor, preDispatchRefusal: preDispatch)
+        }
 
         switch cmd {
         case .say, .done, .note, .taskAdd, .taskActivate, .taskDone:
@@ -303,14 +313,14 @@ public final class Executor {
             usleep(useconds_t(max(0, ms)) * 1000)
             return ExecOutcome(ok: true, via: "noop", postedAt: clock.now(), planned: planned)
         case .inspect:
-            guard let p = cursor, let pid = targetPID(at: p) else { return fail("no_target_app") }
+            guard let p = cursor, let pid = targetPID(at: p) else { return fail("no_target_app", preDispatch: true) }
             let node = AXNode.application(pid: pid).element(at: p)
             return ExecOutcome(ok: true, via: "ax-read", postedAt: clock.now(), observed: node?.summary ?? [:], planned: planned, cursor: cursor)
         default:
             break
         }
 
-        guard let pid = targetPID(at: cursor) else { return fail("no_target_app") }
+        guard let pid = targetPID(at: cursor) else { return fail("no_target_app", preDispatch: true) }
         if !held.isEmpty && lastPID != pid {
             releaseAll()
             return fail("target_changed")
@@ -331,7 +341,7 @@ public final class Executor {
             if let out = axType(text, app: app, planned: planned) { return out }
         case .press(let keys) where Self.isSelectAll(keys, held: planHeld):
             if let node = app.focused, node.pid == pid, node.isText, !node.isSecure {
-                guard let process = ProcessIdentity.of(pid) else { return fail("stale_target") }
+                guard let process = ProcessIdentity.of(pid) else { return fail("stale_target", preDispatch: true) }
                 return selectAll(field: AXTextField(node), pid: pid, planned: planned) { requested in
                     guard ProcessIdentity.stillBound(process, current: ProcessIdentity.of(pid)),
                           let focused = app.focused, focused.pid == pid, CFEqual(focused.element, node.element),
@@ -643,28 +653,30 @@ public final class Executor {
     /// forward. A session with a target app opens only that app. Drive
     /// reports only the opened app's display name for verification.
     func open(_ name: String) -> ExecOutcome {
-        func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
+        func refuse(_ why: String) -> ExecOutcome {
+            ExecOutcome(ok: false, error: why, via: "none", preDispatchRefusal: true)
+        }
         // execute() refuses this first in Guide; kept here too so no path opens an app.
-        if mode == .guide { return fail(Self.guideRefusal) }
+        if mode == .guide { return refuse(Self.guideRefusal) }
         let target: OpenTarget
         do {
             if let url = try OpenTarget.linkURL(name) {
                 var browser: URL?
                 if targetApp != nil {
                     guard url.scheme?.lowercased() != "mailto", let app = targetBrowser() else {
-                        return fail("off_target_app")
+                        return refuse("off_target_app")
                     }
                     browser = app
                 }
                 target = .link(url: url, browser: browser)
             } else {
-                guard let resolved = resolveOpen(name) else { return fail("open_not_found") }
+                guard let resolved = resolveOpen(name) else { return refuse("open_not_found") }
                 target = resolved
             }
         } catch let error as OpenTarget.LinkError {
-            return fail(error.rawValue)
+            return refuse(error.rawValue)
         } catch {
-            return fail("open_invalid_url")
+            return refuse("open_invalid_url")
         }
         let kind: String
         switch target {
@@ -672,16 +684,20 @@ public final class Executor {
             kind = url.scheme?.lowercased() == "mailto" ? "draft" : "url"
         case .app(let path):
             kind = "app"
-            if !isTargetApp(path) { return fail("off_target_app") }
+            if !isTargetApp(path) { return refuse("off_target_app") }
         case .folder:
             kind = "folder"
-            if targetApp != nil { return fail("off_target_app") }
+            if targetApp != nil { return refuse("off_target_app") }
         }
         if mode == .dryRun {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
         }
         let t = clock.now()
-        if let err = performOpen(target, mode == .drive) { return fail(err) }
+        // performOpen submits an NSWorkspace request; timeout/failure may still
+        // launch or focus late, so it is NOT a pre-dispatch refusal.
+        if let err = performOpen(target, mode == .drive) {
+            return ExecOutcome(ok: false, error: err, via: "workspace", postedAt: t, observed: ["open": kind])
+        }
         // Background opens without bringing the app forward, so nothing says
         // where the next keys go: a `press cmd+l` straight after `open
         // "Safari"` came back as no_target_app, or went to the app used before.
@@ -721,15 +737,20 @@ public final class Executor {
     /// `copy X Y W H`: the picture the brain sent with the command goes to the
     /// clipboard. No input events. Dry-run reports only; Guide refuses.
     public func copyPicture(_ png: Data?) -> ExecOutcome {
-        func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
-        if mode == .guide { return fail(Self.guideRefusal) }
+        func refuse(_ why: String) -> ExecOutcome {
+            ExecOutcome(ok: false, error: why, via: "none", preDispatchRefusal: true)
+        }
+        if mode == .guide { return refuse(Self.guideRefusal) }
         guard let png, !png.isEmpty, png.count <= Self.maxClipboardPNG,
-              png.starts(with: [0x89, 0x50, 0x4E, 0x47]) else { return fail("bad_command: copy came without a picture") }
+              png.starts(with: [0x89, 0x50, 0x4E, 0x47]) else { return refuse("bad_command: copy came without a picture") }
         if mode == .dryRun {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["copied": "picture"])
         }
         let t = clock.now()
-        guard writeClipboard(png) else { return fail("copy_failed") }
+        // writeClipboard clears pasteboard contents before writing; failure is NOT a pre-dispatch refusal.
+        guard writeClipboard(png) else {
+            return ExecOutcome(ok: false, error: "copy_failed", via: "clipboard", postedAt: t)
+        }
         return ExecOutcome(ok: true, via: "clipboard", postedAt: t, observed: ["copied": "picture"])
     }
 
@@ -755,15 +776,15 @@ public final class Executor {
                                axOnly: Bool = false) -> ExecOutcome {
         let selection = selectedAll
         selectedAll = nil
-        func fail(_ why: String, _ detail: String? = nil) -> ExecOutcome {
-            ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
+        func fail(_ why: String, _ detail: String? = nil, preDispatch: Bool = false) -> ExecOutcome {
+            ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:], preDispatchRefusal: preDispatch)
         }
-        if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
-        guard let name = targetApp, let pid = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
-        guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
+        if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal, preDispatch: true) }
+        guard let name = targetApp, let pid = Apps.find(name)?.processIdentifier else { return fail("no_target_app", preDispatch: true) }
+        guard expected.pid == pid, node.pid == pid else { return fail("off_target_element", preDispatch: true) }
         let now = ElementReader.snapshot(node)
-        if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
-        guard let now else { return fail("stale_target", "element gone") }
+        if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why, preDispatch: true) }
+        guard let now else { return fail("stale_target", "element gone", preDispatch: true) }
         let center = now.center.map { CGPoint(x: $0.x, y: $0.y) }
         if cmd.isShow {
             // Re-read and checked like any element line; then only shown.
@@ -771,7 +792,7 @@ public final class Executor {
             if now.frame.count == 4 { out.area = CGRect(x: now.frame[0], y: now.frame[1], width: now.frame[2], height: now.frame[3]) }
             return out
         }
-        if case .focusElement = cmd {} else if !now.enabled { return fail("element_disabled") }
+        if case .focusElement = cmd {} else if !now.enabled { return fail("element_disabled", preDispatch: true) }
         if mode == .dryRun {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: node.summary, cursor: center)
         }
@@ -792,7 +813,7 @@ public final class Executor {
         func atCenter(_ c: Command) -> ExecOutcome {
             if axOnly { return Self.axFocusFailed }
             guard let p = center, let m = mapping, let shot = m.toShot(Double(p.x), Double(p.y)) else {
-                return fail("no_frame_mapping")
+                return fail("no_frame_mapping", preDispatch: true)
             }
             switch c {
             case .click: return execute(.click(x: shot.x, y: shot.y, button: .left, count: 1), mapping: m)
@@ -823,7 +844,7 @@ public final class Executor {
             if out.ok { out.cursor = center }
             return out
         default:
-            return fail("bad_command: not an element command")
+            return fail("bad_command: not an element command", preDispatch: true)
         }
     }
 
@@ -838,16 +859,20 @@ public final class Executor {
     /// `axOnly`: no click at the centre; a field that refuses AX focus, or a
     /// drive-mode target that is not frontmost, refuses with `ax_focus_failed`.
     static let axFocusFailed = ExecOutcome(ok: false, error: "ax_focus_failed", via: "none",
-                                           observed: ["detail": "the field refused AX focus; nothing was clicked or typed"])
+                                           observed: ["detail": "the field refused AX focus; nothing was clicked or typed"],
+                                           preDispatchRefusal: true)
 
     func typeIntoElement(_ text: String, pid: pid_t, mapping: Mapping?, focus: () -> Bool, axOnly: Bool = false,
                          axInsert: () -> ExecOutcome?, clickCenter: () -> ExecOutcome) -> ExecOutcome {
         var clicked = false
+        var focused = false
         if !focus() {
             if axOnly { return Self.axFocusFailed }
             let c = clickCenter()
             guard c.ok else { return c }
             clicked = true
+        } else {
+            focused = true
         }
         if let out = axInsert() { return out }
         if mode == .drive && frontmostPID() != pid {
@@ -855,9 +880,12 @@ public final class Executor {
                 if axOnly { return Self.axFocusFailed }
                 let c = clickCenter()
                 guard c.ok else { return c }
+                clicked = true
             }
             guard waitFrontmost(pid) else {
-                return ExecOutcome(ok: false, error: "off_target_element", via: "none",
+                // Click or AX focus already happened before the wait timed out: NOT a pre-dispatch refusal.
+                return ExecOutcome(ok: false, error: "off_target_element",
+                                   via: clicked ? "hid-events" : (focused ? "ax-focus" : "none"),
                                    observed: ["detail": "target app is not frontmost; keys would reach another app"])
             }
         }

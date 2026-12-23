@@ -107,7 +107,7 @@ def test_drive_mode_still_stops_on_non_whitelisted_refusal(monkeypatch, tmp_path
                         "at": 1,
                         "ok": False,
                         "error": "off_target_window: blocked by another app's window",
-                        "observed": {"via": "none"},
+                        "observed": {"via": "none", "pre_dispatch_refusal": True},
                     }
                 ],
             )
@@ -118,16 +118,18 @@ def test_drive_mode_still_stops_on_non_whitelisted_refusal(monkeypatch, tmp_path
     timings = _read_timing_events(tmp_path)
     assert timings and timings[0]["extra"]["via"] == "none"
     assert timings[0]["extra"]["input_emitted"] is False
+    assert timings[0]["extra"]["pre_dispatch_refusal"] is True
 
 
 def test_wire_sink_structured_input_emitted_contract(monkeypatch, tmp_path):
-    """Pre-dispatch client refusals (via=='none') record input_emitted=False;
-    post failures (via=='hid-events') or missing via leave input_emitted unset (fail-closed)."""
+    """Only client replies explicitly proving via=='none' AND pre_dispatch_refusal==True
+    record input_emitted=False. Side-effect failures (open_timeout, copy_failed, bare via=='none'
+    without pre_dispatch_refusal, via=='hid-events', or missing via) MUST fail closed."""
     as_brain_host(monkeypatch, "macos")
     seen = []
     planner(monkeypatch, [["press cmd+l"]], seen)
 
-    async def run_with_via(via_value, sub):
+    async def run_with_obs(observed, error, sub):
         run_dir = tmp_path / sub
         run_dir.mkdir(parents=True, exist_ok=True)
         async with client("drive", platform="macos", drive_consent=True) as (ws, s):
@@ -136,21 +138,43 @@ def test_wire_sink_structured_input_emitted_contract(monkeypatch, tmp_path):
             s.telemetry = Telemetry(run_dir, s.clock, session_id=s.id)
             await send(ws, "input.text.append", text="press shortcut")
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            result_item = {"cmd_id": c["cmd_id"], "at": 1, "ok": False, "error": "off_target_window: blocked"}
-            if via_value is not None:
-                result_item["observed"] = {"via": via_value}
+            result_item = {"cmd_id": c["cmd_id"], "at": 1, "ok": False, "error": error}
+            if observed is not None:
+                result_item["observed"] = observed
             await send(ws, "computer.command.results", results=[result_item])
             await until(ws, "task.updated", state="stopped")
         return _read_timing_events(run_dir)[0]["extra"]
 
-    pre_dispatch = asyncio.run(run_with_via("none", "none"))
+    pre_dispatch = asyncio.run(
+        run_with_obs({"via": "none", "pre_dispatch_refusal": True}, "off_target_window: blocked", "pdr")
+    )
     assert pre_dispatch["via"] == "none"
     assert pre_dispatch["input_emitted"] is False
+    assert pre_dispatch["pre_dispatch_refusal"] is True
 
-    hid_fail = asyncio.run(run_with_via("hid-events", "hid"))
+    # Bare via="none" without pre_dispatch_refusal (e.g. legacy open_timeout / copy_failed) fails closed!
+    bare_none = asyncio.run(run_with_obs({"via": "none"}, "open_timeout", "bare_none"))
+    assert bare_none["via"] == "none"
+    assert "input_emitted" not in bare_none
+    assert bare_none["pre_dispatch_refusal"] is False
+
+    # Workspace timeout & clipboard failure fail closed!
+    open_to = asyncio.run(run_with_obs({"via": "workspace"}, "open_timeout", "open_to"))
+    assert open_to["via"] == "workspace"
+    assert "input_emitted" not in open_to
+    assert open_to["pre_dispatch_refusal"] is False
+
+    copy_fail = asyncio.run(run_with_obs({"via": "clipboard"}, "copy_failed", "copy_fail"))
+    assert copy_fail["via"] == "clipboard"
+    assert "input_emitted" not in copy_fail
+    assert copy_fail["pre_dispatch_refusal"] is False
+
+    hid_fail = asyncio.run(run_with_obs({"via": "hid-events"}, "post_failed", "hid"))
     assert hid_fail["via"] == "hid-events"
     assert "input_emitted" not in hid_fail
+    assert hid_fail["pre_dispatch_refusal"] is False
 
-    no_via = asyncio.run(run_with_via(None, "novia"))
+    no_via = asyncio.run(run_with_obs(None, "no acknowledgement", "novia"))
     assert "via" not in no_via
     assert "input_emitted" not in no_via
+    assert no_via["pre_dispatch_refusal"] is False

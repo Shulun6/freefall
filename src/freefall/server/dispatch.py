@@ -237,10 +237,10 @@ class WireSink(Executor):
     async def execute(self, cmd, frame):
         s = self.s
         if self.scripted and not s.scripted_ok(s.mode):
-            return ExecResult(cmd, error="dry_run_only", via="none", input_emitted=False)
+            return ExecResult(cmd, error="dry_run_only", via="none", input_emitted=False, pre_dispatch_refusal=True)
         if s.mode == "guide" and cmd.verb not in GUIDE_VERBS:
             # The brain refuses these first; this holds even if a caller skips it.
-            return ExecResult(cmd, error="guide_mode: Guide never acts", via="none", input_emitted=False)
+            return ExecResult(cmd, error="guide_mode: Guide never acts", via="none", input_emitted=False, pre_dispatch_refusal=True)
         if cmd.verb == "say":
             await s.emit("say", text=cmd.args["text"])
         if cmd.verb == "task":
@@ -253,7 +253,7 @@ class WireSink(Executor):
             return res
         s.validate_mode(s.mode)
         if stale(cmd, frame, s.ring.newest(), s.clock.now()):
-            return ExecResult(cmd, error="stale_target", via="none", input_emitted=False)
+            return ExecResult(cmd, error="stale_target", via="none", input_emitted=False, pre_dispatch_refusal=True)
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
         item = dict(
@@ -270,11 +270,17 @@ class WireSink(Executor):
             # exactly what it asked for and nothing the client did not send.
             image = crop_png(frame, cmd.args)
             if image is None:
-                return ExecResult(cmd, error="bad_command: nothing to copy in that region", via="none", input_emitted=False)
+                return ExecResult(
+                    cmd,
+                    error="bad_command: nothing to copy in that region",
+                    via="none",
+                    input_emitted=False,
+                    pre_dispatch_refusal=True,
+                )
             item["image"] = image
         if cmd.verb in ELEMENT_REF_VERBS:
             if cmd.args.get("table") is None:
-                return ExecResult(cmd, error="no element table", via="none", input_emitted=False)
+                return ExecResult(cmd, error="no element table", via="none", input_emitted=False, pre_dispatch_refusal=True)
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
             if cmd.args.get("ax_only"):
@@ -285,19 +291,23 @@ class WireSink(Executor):
         await s.label("Working")
         if self.stopping():
             # A stop or interrupt landed while the label went out: post nothing.
-            return ExecResult(cmd, error=STOPPED_BEFORE_SEND, via="none", input_emitted=False)
+            return ExecResult(cmd, error=STOPPED_BEFORE_SEND, via="none", input_emitted=False, pre_dispatch_refusal=True)
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         observed = reply.get("observed") if isinstance(reply, dict) else None
         via = observed.get("via") if isinstance(observed, dict) and isinstance(observed.get("via"), str) else None
+        raw_pdr = observed.get("pre_dispatch_refusal") if isinstance(observed, dict) else None
+        client_proved_pre_dispatch = raw_pdr is True or raw_pdr == "true"
         if not reply or reply.get("ok") is not True:
-            # Only a real client reply explicitly reporting via == "none" proves zero OS input.
-            input_emitted = False if (isinstance(reply, dict) and via == "none") else None
+            # Fail closed: only a real client reply explicitly proving via == "none"
+            # AND pre_dispatch_refusal == true proves zero OS input or side effect.
+            is_pre_dispatch = bool(isinstance(reply, dict) and via == "none" and client_proved_pre_dispatch)
             return ExecResult(
                 cmd,
                 error=(reply or {}).get("error") or "no acknowledgement",
                 via=via,
-                input_emitted=input_emitted,
+                input_emitted=False if is_pre_dispatch else None,
+                pre_dispatch_refusal=True if is_pre_dispatch else (False if isinstance(reply, dict) else None),
             )
         if cmd.verb in MUTATING:
             acked = s.clock.now()

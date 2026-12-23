@@ -28,11 +28,12 @@ class ExecResult:
     injected: bool = False
     error: str | None = None
     opened_app: str | None = None
-    # Client-reported execution channel ("none", "noop", "hid-events", "pid-events", "ax-*", ...).
+    # Client-reported execution channel ("none", "noop", "hid-events", "pid-events", "ax-*", "workspace", "clipboard", ...).
     via: str | None = None
-    # Structured dispatch contract: False only when proven that zero OS input was emitted
-    # (pre-send refusal or client ack with observed.via == "none"); None when unknown/unconfirmed.
+    # Structured dispatch contract: False only when proven that zero OS input or side effect
+    # was initiated (server pre-send refusal or client ack with via == "none" and pre_dispatch_refusal == True).
     input_emitted: bool | None = None
+    pre_dispatch_refusal: bool | None = None
 
 
 class Executor:

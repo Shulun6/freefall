@@ -1001,4 +1001,31 @@ import Testing
         #expect(stack[1].isTarget == true)  // Doubao main window
         #expect(stack[2].isTarget == false) // External app still blocked
     }
+
+    @Test func sideEffectFailuresNeverReportPreDispatchRefusal() {
+        let ex = Executor(mode: .drive, poster: RecordingPoster())
+        ex.resolveOpen = { _ in .app(path: "/Applications/Calculator.app") }
+        ex.performOpen = { _, _ in "open_timeout" }
+        let openOut = ex.execute(.open(target: "Calculator"), mapping: nil)
+        #expect(openOut.ok == false)
+        #expect(openOut.error == "open_timeout")
+        #expect(openOut.via == "workspace")
+        #expect(openOut.preDispatchRefusal == false)
+
+        ex.writeClipboard = { _ in false }
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let copyOut = ex.copyPicture(png)
+        #expect(copyOut.ok == false)
+        #expect(copyOut.error == "copy_failed")
+        #expect(copyOut.via == "clipboard")
+        #expect(copyOut.preDispatchRefusal == false)
+
+        // Genuine pre-dispatch refusal (open_not_found before NSWorkspace) DOES set preDispatchRefusal == true
+        ex.resolveOpen = { _ in nil }
+        let missingOut = ex.execute(.open(target: "NoSuchApp"), mapping: nil)
+        #expect(missingOut.ok == false)
+        #expect(missingOut.error == "open_not_found")
+        #expect(missingOut.via == "none")
+        #expect(missingOut.preDispatchRefusal == true)
+    }
 }
