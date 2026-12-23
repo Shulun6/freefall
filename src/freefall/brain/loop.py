@@ -1240,7 +1240,7 @@ class Brain:
         changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
         seq0 = getattr(self.ring, "seq", None)
         if refocus_error:
-            res = ExecResult(cmd, error=refocus_error)
+            res = ExecResult(cmd, error=refocus_error, via="none", input_emitted=False)
         else:
             res = await self.executor.execute(
                 replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd, frame
@@ -1263,17 +1263,17 @@ class Brain:
             if verdict.risk is not None:
                 timing.extra["risk"] = round(verdict.risk, 3)
             if verdict.action == "deny":
-                res = ExecResult(cmd, error=f"denied: {verdict.reason}")
+                res = ExecResult(cmd, error=f"denied: {verdict.reason}", via="none", input_emitted=False)
             elif self._stopping():
                 self._skip_stopped(cmd, timing, held)  # stopped during the re-check: no re-send
                 return
             elif refocus_error := await self._refocus(cmd):  # the re-check may have asked
-                res = ExecResult(cmd, error=refocus_error)
+                res = ExecResult(cmd, error=refocus_error, via="none", input_emitted=False)
             elif self._stopping():
                 self._skip_stopped(cmd, timing, held)
                 return
             elif refocus_error := await self._still_in_front(cmd):
-                res = ExecResult(cmd, error=refocus_error)
+                res = ExecResult(cmd, error=refocus_error, via="none", input_emitted=False)
             else:
                 res = await self.executor.execute(cmd, frame)
                 if res.error == STOPPED_BEFORE_SEND:
@@ -1313,6 +1313,10 @@ class Brain:
                 self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
+        if res.via is not None:
+            timing.extra["via"] = res.via
+        if res.input_emitted is not None:
+            timing.extra["input_emitted"] = res.input_emitted
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)

@@ -237,10 +237,10 @@ class WireSink(Executor):
     async def execute(self, cmd, frame):
         s = self.s
         if self.scripted and not s.scripted_ok(s.mode):
-            return ExecResult(cmd, error="dry_run_only")
+            return ExecResult(cmd, error="dry_run_only", via="none", input_emitted=False)
         if s.mode == "guide" and cmd.verb not in GUIDE_VERBS:
             # The brain refuses these first; this holds even if a caller skips it.
-            return ExecResult(cmd, error="guide_mode: Guide never acts")
+            return ExecResult(cmd, error="guide_mode: Guide never acts", via="none", input_emitted=False)
         if cmd.verb == "say":
             await s.emit("say", text=cmd.args["text"])
         if cmd.verb == "task":
@@ -253,7 +253,7 @@ class WireSink(Executor):
             return res
         s.validate_mode(s.mode)
         if stale(cmd, frame, s.ring.newest(), s.clock.now()):
-            return ExecResult(cmd, error="stale_target")
+            return ExecResult(cmd, error="stale_target", via="none", input_emitted=False)
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
         item = dict(
@@ -270,11 +270,11 @@ class WireSink(Executor):
             # exactly what it asked for and nothing the client did not send.
             image = crop_png(frame, cmd.args)
             if image is None:
-                return ExecResult(cmd, error="bad_command: nothing to copy in that region")
+                return ExecResult(cmd, error="bad_command: nothing to copy in that region", via="none", input_emitted=False)
             item["image"] = image
         if cmd.verb in ELEMENT_REF_VERBS:
             if cmd.args.get("table") is None:
-                return ExecResult(cmd, error="no element table")
+                return ExecResult(cmd, error="no element table", via="none", input_emitted=False)
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
             if cmd.args.get("ax_only"):
@@ -285,11 +285,20 @@ class WireSink(Executor):
         await s.label("Working")
         if self.stopping():
             # A stop or interrupt landed while the label went out: post nothing.
-            return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
+            return ExecResult(cmd, error=STOPPED_BEFORE_SEND, via="none", input_emitted=False)
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
+        observed = reply.get("observed") if isinstance(reply, dict) else None
+        via = observed.get("via") if isinstance(observed, dict) and isinstance(observed.get("via"), str) else None
         if not reply or reply.get("ok") is not True:
-            return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
+            # Only a real client reply explicitly reporting via == "none" proves zero OS input.
+            input_emitted = False if (isinstance(reply, dict) and via == "none") else None
+            return ExecResult(
+                cmd,
+                error=(reply or {}).get("error") or "no acknowledgement",
+                via=via,
+                input_emitted=input_emitted,
+            )
         if cmd.verb in MUTATING:
             acked = s.clock.now()
             s.acted.append((acked, cmd.verb, cmd.raw))
@@ -312,8 +321,13 @@ class WireSink(Executor):
         client_t = (
             float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else None
         )
-        result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
-        observed = reply.get("observed")
+        result = ExecResult(
+            cmd,
+            posted_t=s.clock.now(),
+            posted_client_t=client_t,
+            via=via,
+            input_emitted=(via not in (None, "none", "noop", "dry-run", "overlay", "ax-read")),
+        )
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:

@@ -205,6 +205,36 @@ public enum Apps {
             ?? apps.first { $0.executableURL?.lastPathComponent.lowercased() == q }
     }
 
+    /// Outermost `.app` bundle path containing `url` (e.g.
+    /// `/Applications/Doubao.app/Contents/Helpers/Doubao Browser.app` -> `/Applications/Doubao.app`).
+    public static func outerAppBundlePath(for url: URL?) -> String? {
+        guard let url else { return nil }
+        let comps = url.standardizedFileURL.pathComponents
+        guard let idx = comps.firstIndex(where: { $0.lowercased().hasSuffix(".app") }) else { return nil }
+        let prefix = comps[0...idx]
+        return NSString.path(withComponents: Array(prefix))
+    }
+
+    /// All running PIDs belonging to the same outermost `.app` bundle family as `app`
+    /// (including nested helper apps such as Chromium/Electron browser processes that own
+    /// tooltips, popovers, or auxiliary panels).
+    public static func familyPIDs(
+        for app: NSRunningApplication,
+        running: [NSRunningApplication] = NSWorkspace.shared.runningApplications
+    ) -> Set<pid_t> {
+        var pids: Set<pid_t> = [app.processIdentifier]
+        guard let root = outerAppBundlePath(for: app.bundleURL ?? app.executableURL)?.lowercased() else {
+            return pids
+        }
+        for other in running {
+            let otherRoot = outerAppBundlePath(for: other.bundleURL ?? other.executableURL)?.lowercased()
+            if otherRoot == root {
+                pids.insert(other.processIdentifier)
+            }
+        }
+        return pids
+    }
+
     public static var frontmost: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
 
     /// The app that owns the on-screen window under a global point.
