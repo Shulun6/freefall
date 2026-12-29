@@ -167,7 +167,7 @@ def check_base_url(vendor: str, url: str) -> None:
 # more than six turns: 4 of 14 real Drive runs stopped at 6 before finishing.
 # The repeat detector and Esc twice still stop a run that goes nowhere.
 DEFAULT_MAX_TURNS = 6
-DRIVE_MAX_TURNS = 10
+DRIVE_MAX_TURNS = 20
 
 
 @dataclass

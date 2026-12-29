@@ -907,11 +907,11 @@ public final class ClientSession {
         let placed = DrawGeometry.place(spec, mapping: mapping, element: element?.frame, bounds: bounds)
             ?? (spec.shape == .answer ? DrawPlacement(rect: CGRect(origin: pointer, size: .zero), anchor: pointer) : nil)
         guard let place = placed else {
-            done(ExecOutcome(ok: false, error: "no_frame_mapping", via: "none"))
+            done(ExecOutcome(ok: false, error: "no_frame_mapping", via: "none", preDispatchRefusal: true))
             return
         }
         if store.paused {
-            done(ExecOutcome(ok: false, error: "draw_paused: the user turned drawing off", via: "none"))
+            done(ExecOutcome(ok: false, error: "draw_paused: the user turned drawing off", via: "none", preDispatchRefusal: true))
             return
         }
         let target = config.targetApp
@@ -928,7 +928,7 @@ public final class ClientSession {
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 if covers {
-                    done(ExecOutcome(ok: false, error: "draw_secure_field: never drawn over a password field", via: "none"))
+                    done(ExecOutcome(ok: false, error: "draw_secure_field: never drawn over a password field", via: "none", preDispatchRefusal: true))
                     return
                 }
                 var start = BuddyModel.now
@@ -943,10 +943,10 @@ public final class ClientSession {
                 do {
                     try store.add(item, element: element?.node)
                 } catch DrawError.limit(let why) {
-                    done(ExecOutcome(ok: false, error: why, via: "none"))
+                    done(ExecOutcome(ok: false, error: why, via: "none", preDispatchRefusal: true))
                     return
                 } catch {
-                    done(ExecOutcome(ok: false, error: "draw_limit", via: "none"))
+                    done(ExecOutcome(ok: false, error: "draw_limit", via: "none", preDispatchRefusal: true))
                     return
                 }
                 if let w = win { o.drawing.anchor(window: w.id, origin: w.origin) }
@@ -971,12 +971,12 @@ public final class ClientSession {
             insertPending = false
             let mode = cmd.mode.flatMap(InputMode.init(rawValue:)) ?? config.mode
             if let refusal = Self.insertRefusal(mode: mode, targetApp: config.targetApp, targetFrontmost: targetFrontmost()) {
-                finish(cmd, ExecOutcome(ok: false, error: refusal, via: "none"))
+                finish(cmd, ExecOutcome(ok: false, error: refusal, via: "none", preDispatchRefusal: true))
                 return
             }
         }
         guard let backend = backend(for: cmd) else {
-            finish(cmd, ExecOutcome(ok: false, error: "mode_unavailable", via: "none"))
+            finish(cmd, ExecOutcome(ok: false, error: "mode_unavailable", via: "none", preDispatchRefusal: true))
             return
         }
         let ticket = generation
@@ -985,7 +985,7 @@ public final class ClientSession {
         guard let p = parsed, let command = p.command else {
             var reason = "unparsed"
             if case .rejected(let r)? = parsed?.result { reason = r }
-            finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(reason)", via: "none"))
+            finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(reason)", via: "none", preDispatchRefusal: true))
             return
         }
         if command.element != nil {
@@ -1003,7 +1003,7 @@ public final class ClientSession {
         // (public #938).
         let readsItsFrame: Bool = { if case .inspect = command { return true } else { return false } }()
         if !readsItsFrame, let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
-            finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
+            finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none", preDispatchRefusal: true))
             return
         }
         // Never block the serial input queue (and therefore Stop) on a wait.
@@ -1049,7 +1049,7 @@ public final class ClientSession {
     func runElement(_ cmd: WireCommand, _ command: Command, backend: Executor, ticket: UUID) {
         guard let ref = cmd.element, ref.n == command.element, let entry = tables.lookup(table: ref.table, n: ref.n) else {
             // An unknown or dropped table: the brain replans on a newer one.
-            finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
+            finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none", preDispatchRefusal: true))
             return
         }
         let mapping = latest

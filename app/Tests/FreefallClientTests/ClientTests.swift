@@ -1028,4 +1028,58 @@ import Testing
         #expect(missingOut.via == "none")
         #expect(missingOut.preDispatchRefusal == true)
     }
+
+    @Test func clientSessionPreDispatchRefusalsProveZeroInput() {
+        var config = SessionConfig()
+        config.mode = .dryRun
+        config.captureEnabled = false
+        config.inputTap = false
+        let s = ClientSession(config: config)
+        var results: [ExecOutcome] = []
+        s.events.commandDone = { _, out in results.append(out) }
+
+        // 1. mode_unavailable (wire requests drive on a dry-run session)
+        s.queue.append(WireCommand(cmdID: "c1", line: "click 10 20", frameSeq: nil, mode: "drive"))
+        s.pump()
+        #expect(results.count == 1)
+        #expect(results[0].ok == false)
+        #expect(results[0].error == "mode_unavailable")
+        #expect(results[0].via == "none")
+        #expect(results[0].preDispatchRefusal == true)
+
+        // 2. bad_command (unparseable line before dispatch)
+        s.queue.append(WireCommand(cmdID: "c2", line: "not_a_real_verb 1 2", frameSeq: nil, mode: "dry-run"))
+        s.pump()
+        #expect(results.count == 2)
+        #expect(results[1].ok == false)
+        #expect(results[1].error?.hasPrefix("bad_command:") == true)
+        #expect(results[1].via == "none")
+        #expect(results[1].preDispatchRefusal == true)
+
+        // 3. stale_target in runElement (unknown element table)
+        s.queue.append(WireCommand(cmdID: "c3", line: "press #1", frameSeq: nil, mode: "dry-run", element: WireCommand.ElementRef(table: "99", n: 1)))
+        s.pump()
+        #expect(results.count == 3)
+        #expect(results[2].ok == false)
+        #expect(results[2].error == "stale_target")
+        #expect(results[2].via == "none")
+        #expect(results[2].preDispatchRefusal == true)
+
+        // 4. stale_target in pump (pixel frame changed since frame_seq)
+        s.history.record(seq: 1, ts: 1.0, changedRect: [])
+        s.history.record(seq: 2, ts: 1.5, changedRect: [100, 100, 50, 50])
+        s.queue.append(WireCommand(cmdID: "c4", line: "click 120 120", frameSeq: 1, mode: "dry-run"))
+        s.pump()
+        #expect(results.count == 4)
+        #expect(results[3].ok == false)
+        #expect(results[3].error == "stale_target")
+        #expect(results[3].via == "none")
+        #expect(results[3].preDispatchRefusal == true)
+        if case .object(let obs) = results[3].observedJSON {
+            #expect(obs["via"] == .string("none"))
+            #expect(obs["pre_dispatch_refusal"] == .bool(true))
+        } else {
+            Issue.record("expected object observedJSON")
+        }
+    }
 }

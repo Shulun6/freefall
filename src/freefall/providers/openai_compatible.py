@@ -3,8 +3,11 @@ server that speaks /v1/chat/completions. OpenRouter subclasses this."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import AsyncIterator, Sequence
 from urllib.parse import urlsplit
+
+import httpx
 
 from ..commands import model_space
 from ..config import _is_loopback
@@ -38,6 +41,26 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         "temperature": 0.2,
         "stream_options": {"include_usage": True},
     }
+
+
+_TRANSIENT_STREAM_ERRORS = (
+    "upstream stream interrupted",
+    "http 502 ",
+    "http 503 ",
+    "http 504 ",
+    "server disconnected",
+    "connection reset",
+)
+_TRANSIENT_RETRY_DELAY_S = 0.5
+
+
+def _is_transient_stream_error(exc: Exception) -> bool:
+    if isinstance(exc, (httpx.RemoteProtocolError, httpx.ReadError, httpx.ConnectError)):
+        return True
+    if isinstance(exc, ProviderError):
+        lower = str(exc).lower()
+        return any(token in lower for token in _TRANSIENT_STREAM_ERRORS)
+    return False
 
 
 class OpenAICompatibleProvider:
@@ -93,28 +116,42 @@ class OpenAICompatibleProvider:
     ) -> AsyncIterator[str]:
         if not self.base_url:
             raise ProviderError(f"no base URL for {self.vendor}")
-        self.timing = StreamTiming()
-        async for ev in sse_json(
-            f"{self.base_url}/chat/completions",
-            headers=self.headers(),
-            payload=self.payload(messages, images, max_tokens),
-            timing=self.timing,
-            base_url=self.base_url,
-        ):
-            if "error" in ev:
-                err = ev["error"]
-                msg = err.get("message", "") if isinstance(err, dict) else str(err)
-                raise ProviderError(f"{self.vendor} error: {redact_provider_text(msg)[:200]}")
-            for choice in ev.get("choices") or []:
-                text = (choice.get("delta") or {}).get("content")
-                if text:
-                    self.timing.mark_token()
-                    yield text
-            usage = ev.get("usage")
-            if usage:
-                self.timing.input_tokens = usage.get("prompt_tokens")
-                self.timing.output_tokens = usage.get("completion_tokens")
-        self.timing.mark_done()
+        yielded = False
+        retried = False
+        while True:
+            self.timing = StreamTiming()
+            try:
+                async for ev in sse_json(
+                    f"{self.base_url}/chat/completions",
+                    headers=self.headers(),
+                    payload=self.payload(messages, images, max_tokens),
+                    timing=self.timing,
+                    base_url=self.base_url,
+                ):
+                    if "error" in ev:
+                        err = ev["error"]
+                        msg = err.get("message", "") if isinstance(err, dict) else str(err)
+                        raise ProviderError(f"{self.vendor} error: {redact_provider_text(msg)[:200]}")
+                    for choice in ev.get("choices") or []:
+                        text = (choice.get("delta") or {}).get("content")
+                        if text:
+                            self.timing.mark_token()
+                            yielded = True
+                            yield text
+                    usage = ev.get("usage")
+                    if usage:
+                        self.timing.input_tokens = usage.get("prompt_tokens")
+                        self.timing.output_tokens = usage.get("completion_tokens")
+                self.timing.mark_done()
+                return
+            except (ProviderError, httpx.RemoteProtocolError, httpx.ReadError, httpx.ConnectError) as exc:
+                # Only retry before any text has been yielded to the brain so no parsed
+                # command line can ever be dispatched twice.
+                if not yielded and not retried and _is_transient_stream_error(exc):
+                    retried = True
+                    await asyncio.sleep(_TRANSIENT_RETRY_DELAY_S)
+                    continue
+                raise
 
 
 def is_ollama(vendor: str, base_url: str) -> bool:

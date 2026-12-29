@@ -1263,7 +1263,9 @@ class Brain:
             if verdict.risk is not None:
                 timing.extra["risk"] = round(verdict.risk, 3)
             if verdict.action == "deny":
-                res = ExecResult(cmd, error=f"denied: {verdict.reason}", via="none", input_emitted=False, pre_dispatch_refusal=True)
+                res = ExecResult(
+                    cmd, error=f"denied: {verdict.reason}", via="none", input_emitted=False, pre_dispatch_refusal=True
+                )
             elif self._stopping():
                 self._skip_stopped(cmd, timing, held)  # stopped during the re-check: no re-send
                 return

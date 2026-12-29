@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from freefall.server.dispatch import DRIVE_RECOVERY_HINTS, recoverable
+from freefall.server.dispatch import DRIVE_MAX_RECOVERIES, DRIVE_RECOVERY_HINTS, recoverable
 from freefall.telemetry import Telemetry
 from test_background_recovery import (
     ack,
@@ -27,14 +27,15 @@ def test_drive_recovery_opt_in_table(monkeypatch):
         assert recoverable(code, "drive") == hint
         assert recoverable(f"{code}: extra details", "drive") == hint
 
-    # Safety denials, occlusion, post failures, and unknown errors must still fail closed.
+    # Safety denials, non-whitelisted refusals, post failures, and unknown errors must still fail closed.
     for code in (
         "deny",
-        "off_target_window: blocked by another app's window",
         "off_target_app",
         "background_focus: focusing would steal the foreground",
         "target_changed",
         "open_failed",
+        "open_timeout",
+        "copy_failed",
         "something_unknown",
         "",
         None,
@@ -42,11 +43,18 @@ def test_drive_recovery_opt_in_table(monkeypatch):
         assert recoverable(code, "drive") is None
     # Guide mode never recovers even when drive recovery is enabled.
     assert recoverable("no_target_app", "guide") is None
+    assert recoverable("off_target_window", "guide") is None
 
 
 @pytest.mark.parametrize(
     "error",
-    ["no_target_app", "open_not_found: Foo", "element_disabled: Save", "off_target_element: #3"],
+    [
+        "no_target_app",
+        "open_not_found: Foo",
+        "element_disabled: Save",
+        "off_target_element: #3",
+        "off_target_window: blocked by another app's window",
+    ],
 )
 def test_drive_mode_recovers_pre_dispatch_refusal_when_opted_in(monkeypatch, error):
     monkeypatch.setenv("FREEFALL_DRIVE_RECOVERY", "1")
@@ -68,6 +76,58 @@ def test_drive_mode_recovers_pre_dispatch_refusal_when_opted_in(monkeypatch, err
 
     asyncio.run(run())
     assert len(seen) == 2
+
+
+def test_drive_mode_allows_up_to_five_consecutive_recoveries_then_stops(monkeypatch):
+    assert DRIVE_MAX_RECOVERIES == 5
+    monkeypatch.setenv("FREEFALL_DRIVE_RECOVERY", "1")
+    as_brain_host(monkeypatch, "macos")
+
+    # 5 consecutive off_target_window refusals all recover and turn 6 finishes.
+    seen_ok = []
+    planner(
+        monkeypatch,
+        [[f"scroll {20 + i * 15} 40 0 -120"] for i in range(DRIVE_MAX_RECOVERIES)] + [['done "ok"']],
+        seen_ok,
+    )
+
+    async def run_ok():
+        async with client("drive", platform="macos", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            s.cfg.max_turns = 20
+            await send(ws, "input.text.append", text="find section 5 in the document")
+            for _ in range(DRIVE_MAX_RECOVERIES):
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                await refuse(ws, c, "off_target_window: outside window")
+            done_cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert done_cmd["line"] == 'done "ok"'
+            await ack(ws, done_cmd)
+            done = await until(ws, "task.updated", state="done")
+            assert done["state"] == "done"
+
+    asyncio.run(run_ok())
+    assert len(seen_ok) == DRIVE_MAX_RECOVERIES + 1
+
+    # A 6th consecutive refusal exceeds DRIVE_MAX_RECOVERIES and stops the task.
+    seen_stop = []
+    planner(
+        monkeypatch,
+        [[f"scroll {20 + i * 15} 40 0 -120"] for i in range(DRIVE_MAX_RECOVERIES + 2)],
+        seen_stop,
+    )
+
+    async def run_stop():
+        async with client("drive", platform="macos", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            s.cfg.max_turns = 20
+            await send(ws, "input.text.append", text="find section 5 in the document")
+            for _ in range(DRIVE_MAX_RECOVERIES + 1):
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                await refuse(ws, c, "off_target_window: outside window")
+            await until(ws, "task.updated", state="stopped")
+
+    asyncio.run(run_stop())
+    assert len(seen_stop) == DRIVE_MAX_RECOVERIES + 1
 
 
 def _read_timing_events(runs_dir):
@@ -106,7 +166,7 @@ def test_drive_mode_still_stops_on_non_whitelisted_refusal(monkeypatch, tmp_path
                         "cmd_id": c["cmd_id"],
                         "at": 1,
                         "ok": False,
-                        "error": "off_target_window: blocked by another app's window",
+                        "error": "off_target_app: Private mode inserts only into Doubao",
                         "observed": {"via": "none", "pre_dispatch_refusal": True},
                     }
                 ],

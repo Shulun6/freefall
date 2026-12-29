@@ -2,6 +2,7 @@
 
 import base64
 import math
+import os
 import uuid
 from contextlib import suppress
 from io import BytesIO
@@ -240,7 +241,9 @@ class WireSink(Executor):
             return ExecResult(cmd, error="dry_run_only", via="none", input_emitted=False, pre_dispatch_refusal=True)
         if s.mode == "guide" and cmd.verb not in GUIDE_VERBS:
             # The brain refuses these first; this holds even if a caller skips it.
-            return ExecResult(cmd, error="guide_mode: Guide never acts", via="none", input_emitted=False, pre_dispatch_refusal=True)
+            return ExecResult(
+                cmd, error="guide_mode: Guide never acts", via="none", input_emitted=False, pre_dispatch_refusal=True
+            )
         if cmd.verb == "say":
             await s.emit("say", text=cmd.args["text"])
         if cmd.verb == "task":
@@ -280,7 +283,9 @@ class WireSink(Executor):
             item["image"] = image
         if cmd.verb in ELEMENT_REF_VERBS:
             if cmd.args.get("table") is None:
-                return ExecResult(cmd, error="no element table", via="none", input_emitted=False, pre_dispatch_refusal=True)
+                return ExecResult(
+                    cmd, error="no element table", via="none", input_emitted=False, pre_dispatch_refusal=True
+                )
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
             if cmd.args.get("ax_only"):
@@ -291,7 +296,9 @@ class WireSink(Executor):
         await s.label("Working")
         if self.stopping():
             # A stop or interrupt landed while the label went out: post nothing.
-            return ExecResult(cmd, error=STOPPED_BEFORE_SEND, via="none", input_emitted=False, pre_dispatch_refusal=True)
+            return ExecResult(
+                cmd, error=STOPPED_BEFORE_SEND, via="none", input_emitted=False, pre_dispatch_refusal=True
+            )
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         observed = reply.get("observed") if isinstance(reply, dict) else None
@@ -345,8 +352,6 @@ class WireSink(Executor):
         return result
 
 
-import os
-
 # Client refusals the planner can work around. Nothing was posted for any of
 # them, so another turn is safe. A safety denial, a failed post or anything
 # unknown still stops the task, and so does every refusal in Drive mode unless
@@ -368,11 +373,14 @@ DRIVE_RECOVERY_HINTS = {
     "no_target_app": RECOVERY_HINTS["no_target_app"],
     "open_not_found": RECOVERY_HINTS["open_not_found"],
     "off_target_element": RECOVERY_HINTS["off_target_element"],
+    "off_target_window": "that coordinate is outside the target app's visible window or blocked by another window. "
+    "Look at the screenshot and aim strictly inside the target app's visible window area (avoid edges and overlapping windows).",
     "element_disabled": RECOVERY_HINTS["element_disabled"],
     "stale_target": "that element reference is stale after the UI changed. Look at the latest screenshot "
     "and aim at a current element or coordinate.",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
+DRIVE_MAX_RECOVERIES = 5  # consecutive pre-dispatch refusals in opted-in Drive mode
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
 
@@ -529,10 +537,11 @@ class SessionBrain(Brain):
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
             self.interrupt("command rejected")
+            max_recoveries = DRIVE_MAX_RECOVERIES if s.mode == "drive" else MAX_RECOVERIES
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
-            elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
+            elif (hint := recoverable(error, s.mode)) and self._recoveries < max_recoveries:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
