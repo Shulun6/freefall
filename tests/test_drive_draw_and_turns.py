@@ -66,10 +66,10 @@ def test_a_drawing_path_in_the_prompt_parses_and_runs_as_a_drag():
 # ---------------------------------------------------------------- turn limit
 
 
-def test_drive_gets_ten_turns_and_other_modes_keep_six():
+def test_drive_gets_twenty_turns_and_other_modes_keep_six():
     cfg = Config()
-    assert (DEFAULT_MAX_TURNS, DRIVE_MAX_TURNS) == (6, 10)
-    assert cfg.turns_for("drive") == 10
+    assert (DEFAULT_MAX_TURNS, DRIVE_MAX_TURNS) == (6, 20)
+    assert cfg.turns_for("drive") == 20
     for mode in ("dry-run", "background", "guide"):
         assert cfg.turns_for(mode) == 6
 
@@ -109,7 +109,7 @@ def _session(mode, **cfg):
 @pytest.mark.parametrize(
     "mode, cfg, turns",
     [
-        ("drive", {}, 10),
+        ("drive", {}, 20),
         ("background", {}, 6),
         ("dry-run", {}, 6),
         ("drive", {"max_turns": 5}, 5),
@@ -137,11 +137,11 @@ def test_the_repeat_detector_still_stops_a_ten_turn_run_at_turn_three():
     assert len(provider.calls) == 3 and _clicks(backend) == 2
 
 
-def test_a_run_that_keeps_changing_the_screen_stops_at_ten_turns():
+def test_a_run_that_keeps_changing_the_screen_stops_at_drive_turn_limit():
     brain, _, backend, _ = _live("click 900 700\n", max_turns=DRIVE_MAX_TURNS)
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("finish the setup wizard"))
-    assert result.status == "max_turns" and result.turns == 10 and _clicks(backend) == 10
+    assert result.status == "max_turns" and result.turns == DRIVE_MAX_TURNS and _clicks(backend) == DRIVE_MAX_TURNS
 
 
 def test_esc_twice_stops_a_ten_turn_run():
@@ -185,7 +185,7 @@ def test_the_apps_esc_twice_stops_a_drive_task_with_the_default_turns():
 
         s.emit, s.request = emit, request
         try:
-            brain = s.brain(model=FakeProvider(script=[f"click {10 * i} 10\n" for i in range(1, 20)]))
+            brain = s.brain(model=FakeProvider(script=[f"click {10 * i} 10\n" for i in range(1, 25)]))
             assert brain.cfg.max_turns == DRIVE_MAX_TURNS
             s.job = asyncio.create_task(brain.run("click along the row"))
             await asyncio.gather(s.job, return_exceptions=True)
