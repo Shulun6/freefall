@@ -2,6 +2,7 @@
 
 import base64
 import math
+import os
 import uuid
 from contextlib import suppress
 from io import BytesIO
@@ -240,7 +241,9 @@ class WireSink(Executor):
             return ExecResult(cmd, error="dry_run_only", via="none", input_emitted=False, pre_dispatch_refusal=True)
         if s.mode == "guide" and cmd.verb not in GUIDE_VERBS:
             # The brain refuses these first; this holds even if a caller skips it.
-            return ExecResult(cmd, error="guide_mode: Guide never acts", via="none", input_emitted=False, pre_dispatch_refusal=True)
+            return ExecResult(
+                cmd, error="guide_mode: Guide never acts", via="none", input_emitted=False, pre_dispatch_refusal=True
+            )
         if cmd.verb == "say":
             await s.emit("say", text=cmd.args["text"])
         if cmd.verb == "task":
@@ -280,7 +283,9 @@ class WireSink(Executor):
             item["image"] = image
         if cmd.verb in ELEMENT_REF_VERBS:
             if cmd.args.get("table") is None:
-                return ExecResult(cmd, error="no element table", via="none", input_emitted=False, pre_dispatch_refusal=True)
+                return ExecResult(
+                    cmd, error="no element table", via="none", input_emitted=False, pre_dispatch_refusal=True
+                )
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
             if cmd.args.get("ax_only"):
@@ -291,7 +296,9 @@ class WireSink(Executor):
         await s.label("Working")
         if self.stopping():
             # A stop or interrupt landed while the label went out: post nothing.
-            return ExecResult(cmd, error=STOPPED_BEFORE_SEND, via="none", input_emitted=False, pre_dispatch_refusal=True)
+            return ExecResult(
+                cmd, error=STOPPED_BEFORE_SEND, via="none", input_emitted=False, pre_dispatch_refusal=True
+            )
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         observed = reply.get("observed") if isinstance(reply, dict) else None
@@ -344,8 +351,6 @@ class WireSink(Executor):
                 result.opened_app = display
         return result
 
-
-import os
 
 # Client refusals the planner can work around. Nothing was posted for any of
 # them, so another turn is safe. A safety denial, a failed post or anything
