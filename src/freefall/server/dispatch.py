@@ -368,6 +368,8 @@ DRIVE_RECOVERY_HINTS = {
     "no_target_app": RECOVERY_HINTS["no_target_app"],
     "open_not_found": RECOVERY_HINTS["open_not_found"],
     "off_target_element": RECOVERY_HINTS["off_target_element"],
+    "off_target_window": "that coordinate is outside the target app's visible window or blocked by another window. "
+    "Look at the screenshot and aim strictly inside the target app's visible window area (avoid edges and overlapping windows).",
     "element_disabled": RECOVERY_HINTS["element_disabled"],
     "stale_target": "that element reference is stale after the UI changed. Look at the latest screenshot "
     "and aim at a current element or coordinate.",

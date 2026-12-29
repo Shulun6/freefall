@@ -27,14 +27,15 @@ def test_drive_recovery_opt_in_table(monkeypatch):
         assert recoverable(code, "drive") == hint
         assert recoverable(f"{code}: extra details", "drive") == hint
 
-    # Safety denials, occlusion, post failures, and unknown errors must still fail closed.
+    # Safety denials, non-whitelisted refusals, post failures, and unknown errors must still fail closed.
     for code in (
         "deny",
-        "off_target_window: blocked by another app's window",
         "off_target_app",
         "background_focus: focusing would steal the foreground",
         "target_changed",
         "open_failed",
+        "open_timeout",
+        "copy_failed",
         "something_unknown",
         "",
         None,
@@ -42,11 +43,18 @@ def test_drive_recovery_opt_in_table(monkeypatch):
         assert recoverable(code, "drive") is None
     # Guide mode never recovers even when drive recovery is enabled.
     assert recoverable("no_target_app", "guide") is None
+    assert recoverable("off_target_window", "guide") is None
 
 
 @pytest.mark.parametrize(
     "error",
-    ["no_target_app", "open_not_found: Foo", "element_disabled: Save", "off_target_element: #3"],
+    [
+        "no_target_app",
+        "open_not_found: Foo",
+        "element_disabled: Save",
+        "off_target_element: #3",
+        "off_target_window: blocked by another app's window",
+    ],
 )
 def test_drive_mode_recovers_pre_dispatch_refusal_when_opted_in(monkeypatch, error):
     monkeypatch.setenv("FREEFALL_DRIVE_RECOVERY", "1")
@@ -106,7 +114,7 @@ def test_drive_mode_still_stops_on_non_whitelisted_refusal(monkeypatch, tmp_path
                         "cmd_id": c["cmd_id"],
                         "at": 1,
                         "ok": False,
-                        "error": "off_target_window: blocked by another app's window",
+                        "error": "off_target_app: Private mode inserts only into Doubao",
                         "observed": {"via": "none", "pre_dispatch_refusal": True},
                     }
                 ],
