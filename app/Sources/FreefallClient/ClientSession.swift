@@ -185,6 +185,7 @@ public final class ClientSession {
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
         connection = BrainConnection(url: config.brainURL)
         history = FrameHistory(staleMs: config.staleMs)
+        executor.boundTargetPID = { [weak self] in self?.capturer?.bound?.pid }
         let browser: () -> URL? = { [weak self] in
             guard let self, let target = self.config.targetApp else { return nil }
             let bound = self.capturer?.bound
@@ -456,8 +457,10 @@ public final class ClientSession {
 
     func targetFrontmost() -> Bool {
         if let check = targetFrontmostCheck { return check() }
-        guard let t = config.targetApp, let pid = Apps.find(t)?.processIdentifier else { return false }
-        return Apps.frontmost?.processIdentifier == pid
+        guard let frontmostPid = Apps.frontmost?.processIdentifier else { return false }
+        guard let t = config.targetApp else { return false }
+        guard let rootPID = capturer?.bound?.pid ?? Apps.find(t)?.processIdentifier else { return false }
+        return Apps.familyPIDs(rootPID: rootPID).contains(frontmostPid)
     }
 
     /// Private mode: Insert types only into the shared app. Background mode

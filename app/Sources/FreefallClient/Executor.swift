@@ -89,13 +89,17 @@ public final class Executor {
     /// app's window. Sessions set this from the capture mode: on in Private
     /// mode, off when the whole screen is shared (the agent may act on any window).
     public var restrictClicksToTarget = true
+    /// Optional bound target instance root PID (e.g. from the active capture session)
+    /// so click restriction stays pinned to the exact target process tree even when
+    /// multiple versions or profiles of the same app name are running concurrently.
+    public var boundTargetPID: (() -> pid_t?)?
     /// Drive mode with a target app: every on-screen window that can take the
-    /// click now, front to back, marked when the target (or any helper app inside
-    /// the same outermost `.app` bundle) owns it; nil when the target is not running.
-    /// Replaceable in tests.
+    /// click now, front to back, marked when the target instance's PID process tree
+    /// owns it; nil when the target is not running. Replaceable in tests.
     public lazy var windowStack: () -> [StackedWindow]? = { [unowned self] in
-        guard let name = self.targetApp, let app = Apps.find(name) else { return nil }
-        let targets = Apps.familyPIDs(for: app)
+        guard let name = self.targetApp else { return nil }
+        guard let rootPID = self.boundTargetPID?() ?? Apps.find(name)?.processIdentifier else { return nil }
+        let targets = Apps.familyPIDs(rootPID: rootPID)
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
