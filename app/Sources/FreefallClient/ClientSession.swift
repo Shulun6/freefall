@@ -549,12 +549,17 @@ public final class ClientSession {
         lastCaptureFailure = nil
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         send(EventType.mediaFrameMeta, f.meta)
-        history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
+        recordFrame(f)
+        events.frame(f)
+        refreshElements(seq: f.seq, mapping: f.mapping)
+    }
+
+    func recordFrame(_ f: CapturedFrame) {
+        history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect, mapping: f.mapping,
+                       windows: f.windows, caretOnly: f.caretOnly)
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
-        events.frame(f)
-        refreshElements(seq: f.seq, mapping: f.mapping)
     }
 
     // MARK: element tables (ax.elements)
@@ -1012,7 +1017,9 @@ public final class ClientSession {
         // own frame: a screen that changed since is not a reason to fail it
         // (public #938).
         let readsItsFrame: Bool = { if case .inspect = command { return true } else { return false } }()
-        if !readsItsFrame, let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
+        let click = command.verb == "click" || command.verb == "double"
+        if !readsItsFrame, let pt = command.point,
+           history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt, ignoreCaret: click) {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none", preDispatchRefusal: true))
             return
         }

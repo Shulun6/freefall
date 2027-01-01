@@ -18,6 +18,7 @@ public struct CapturedFrame: Sendable {
     /// `Mapping` works unchanged.
     public var display: DisplayGeometry
     public var changedRect: [Int]?
+    var caretOnly = false  // Local click history only. The wire still reports the full change.
     public var cropped = false
     /// Target-app capture: how many of the app's windows the frame shows.
     public var windows: Int?
@@ -364,12 +365,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         framesSeen += 1
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
         CVPixelBufferLockBaseAddress(pb, .readOnly)
-        let grid = CVPixelBufferGetBaseAddress(pb).map {
-            FrameGate.grid(bytes: $0, width: w, height: h, bytesPerRow: CVPixelBufferGetBytesPerRow(pb))
+        guard let bytes = CVPixelBufferGetBaseAddress(pb) else {
+            CVPixelBufferUnlockBaseAddress(pb, .readOnly)
+            return
         }
+        let changed = gate.feed(bytes: bytes, width: w, height: h, bytesPerRow: CVPixelBufferGetBytesPerRow(pb))
         CVPixelBufferUnlockBaseAddress(pb, .readOnly)
-        guard let grid else { return }
-        let changed = gate.feed(grid, width: w, height: h)
         if changed != nil || clock.now() - lastSent >= options.heartbeat {
             // An empty rect marks a heartbeat: same picture, nothing to re-check.
             emit(pb, width: w, height: h, changed: changed ?? [], area: area, captured: captured)
@@ -454,7 +455,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         lastSent = ts
         framesSent += 1
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
-                              cropped: area != fullDisplay, windows: windows, captured: captured))
+                              caretOnly: changed?.isEmpty == false && gate.caretOnly, cropped: area != fullDisplay,
+                              windows: windows, captured: captured))
     }
 
     static func jpeg(_ pb: CVPixelBuffer, quality: Double, context: CIContext) -> Data? {

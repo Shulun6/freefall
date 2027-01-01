@@ -7,7 +7,7 @@ import uuid
 from contextlib import suppress
 from io import BytesIO
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
@@ -59,31 +59,69 @@ def crop_png(frame, a):
 READS_ITS_FRAME = frozenset({"inspect"})
 
 
+def _click_changed(before: Image.Image, after: Image.Image) -> bool:
+    """Check the central 17x17. Padding lets us see the ends of a caret
+    and distinguish it from a long divider or the edge of a moving window."""
+    target = (8, 32, 25, 49)
+    rgb = ImageChops.difference(before, after)
+    patch = rgb.crop(target)
+    if max(hi for _, hi in patch.getextrema()) <= 6 and max(ImageStat.Stat(patch).mean) <= 2:
+        return False
+
+    # JPEG ringing can extend across an 8px block. Require a solid, high
+    # contrast stroke, all appearing or all disappearing, before allowing it.
+    a, b = before.convert("L"), after.convert("L")
+    delta = ImageChops.difference(a, b)
+    stroke = delta.point(lambda d: 255 if d > 48 else 0).getbbox()
+    if not stroke:
+        return True
+    left, top, right, bottom = stroke
+    if right - left > 2 or not 8 <= bottom - top <= 32:
+        return True
+    if bottom <= target[1] - 8 or top >= target[3] + 8:
+        return True  # an unrelated blink cannot explain noise at the target
+    old, new = a.crop(stroke), b.crop(stroke)
+    if not any(ImageChops.subtract(light, dark).getextrema()[0] > 48 for light, dark in ((old, new), (new, old))):
+        return True
+
+    # Subsampled colour can bleed farther than luma. Bound both the peak
+    # and the average residual so a tint or highlight still invalidates the click.
+    # A twice-encoded blue caret across a block boundary averaged 6.14
+    # luma levels at quality 70 (see the 14px regression case).
+    rgb.paste(0, stroke)
+    delta.paste(0, stroke)
+    residual = rgb.crop(target)
+    return (
+        max(hi for _, hi in residual.getextrema()) > 72
+        or max(ImageStat.Stat(residual).mean) > 12
+        or ImageStat.Stat(delta.crop(target)).mean[0] > 7
+    )
+
+
 def stale(cmd, frame, latest, now):
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
     if cmd.verb in READS_ITS_FRAME:
         return False  # posts no input; its zoom comes from the turn's own frame (public #938)
     point = target(cmd, frame)
-    if not point or latest is frame or now - frame.t <= 1.5:
+    if not point or latest is frame:
         return False
-    if (frame.width, frame.height, frame.meta.get("display")) != (
-        latest.width,
-        latest.height,
-        latest.meta.get("display"),
+    if (frame.width, frame.height) != (latest.width, latest.height) or any(
+        frame.meta.get(k) != latest.meta.get(k) for k in ("display", "scale", "region", "windows")
     ):
         return True
+    if now - frame.t <= 1.5:
+        return False
     if frame.jpeg == latest.jpeg:
         return False
     x, y = point["x"], point["y"]
-    u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
-    box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
-
-    def pixels(f):
-        with Image.open(BytesIO(f.jpeg)) as im:
-            return im.crop(box).tobytes()
-
-    return pixels(frame) != pixels(latest)
+    with Image.open(BytesIO(frame.jpeg)) as before, Image.open(BytesIO(latest.jpeg)) as after:
+        if cmd.verb not in ("click", "double"):
+            u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
+            box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
+            return before.crop(box).tobytes() != after.crop(box).tobytes()
+        context = (x - 16, y - 40, x + 17, y + 41)
+        return _click_changed(before.crop(context).convert("RGB"), after.crop(context).convert("RGB"))
 
 
 def _reported_name(name: str) -> str:
