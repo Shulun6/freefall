@@ -1088,6 +1088,29 @@ import Testing
         #expect(Apps.familyPIDs(rootPID: selfPID).contains(selfPID))
     }
 
+    @Test func targetInstanceBindingRefusesFallbackToSiblingWhenBoundInstanceExits() {
+        // Two instances of "Doubao": Instance A (pid 101, start 1000) and Instance B (pid 501, start 2000).
+        var live: [pid_t: ProcessIdentity] = [
+            101: ProcessIdentity(pid: 101, startSec: 1000, startUsec: 0),
+            501: ProcessIdentity(pid: 501, startSec: 2000, startUsec: 0),
+        ]
+        let resolveOrder: [pid_t] = [101, 501]
+        let binding = TargetInstanceBinding()
+        binding.resolveApp = { _ in resolveOrder.first(where: { live[$0] != nil }) }
+        binding.identifyProcess = { live[$0] }
+
+        // First resolution pins Instance A (pid 101, start 1000).
+        #expect(binding.activePID(for: "Doubao") == 101)
+
+        // Instance A exits while Instance B stays running: MUST return nil (never jump to 501).
+        live.removeValue(forKey: 101)
+        #expect(binding.activePID(for: "Doubao") == nil)
+
+        // Even if the OS recycles pid 101 with a different start time: MUST still return nil.
+        live[101] = ProcessIdentity(pid: 101, startSec: 3000, startUsec: 0)
+        #expect(binding.activePID(for: "Doubao") == nil)
+    }
+
     @Test func sideEffectFailuresNeverReportPreDispatchRefusal() {
         let ex = Executor(mode: .drive, poster: RecordingPoster())
         ex.resolveOpen = { _ in .app(path: "/Applications/Calculator.app") }

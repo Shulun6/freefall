@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Darwin
+import FreefallCore
 
 /// Thin, fail-soft wrapper over the Accessibility API. Every call returns nil
 /// or false instead of throwing, so the executor can fall back to events.
@@ -340,5 +341,35 @@ public enum Apps {
             if r.contains(p) { return pid }
         }
         return nil
+    }
+}
+
+/// Pins a target-restricted session to a single concrete process instance (`pid` + kernel
+/// start time). Once bound, if that process exits or its PID is recycled by another process,
+/// `activePID` fails closed (`nil`) instead of silently switching to a sibling instance of
+/// the same application name.
+public final class TargetInstanceBinding {
+    public private(set) var pinned: ProcessIdentity?
+    public var resolveApp: (String) -> pid_t? = { Apps.find($0)?.processIdentifier }
+    public var identifyProcess: (pid_t) -> ProcessIdentity? = { ProcessIdentity.of($0) }
+
+    public init() {}
+
+    public func pin(_ identity: ProcessIdentity) {
+        if pinned == nil { pinned = identity }
+    }
+
+    public func activePID(for targetApp: String, externalBound: ProcessIdentity? = nil) -> pid_t? {
+        if let ext = externalBound {
+            pin(ext)
+        }
+        if let id = pinned {
+            return identifyProcess(id.pid) == id ? id.pid : nil
+        }
+        guard let pid = resolveApp(targetApp), let id = identifyProcess(pid) else {
+            return nil
+        }
+        pinned = id
+        return id.pid
     }
 }

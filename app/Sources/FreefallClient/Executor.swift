@@ -98,7 +98,15 @@ public final class Executor {
     /// owns it; nil when the target is not running. Replaceable in tests.
     public lazy var windowStack: () -> [StackedWindow]? = { [unowned self] in
         guard let name = self.targetApp else { return nil }
-        guard let rootPID = self.boundTargetPID?() ?? Apps.find(name)?.processIdentifier else { return nil }
+        // When `boundTargetPID` is provided, treat it as authoritative: `nil`
+        // means the bound target instance is absent/exited and MUST NOT fall back
+        // to `Apps.find(name)` (which could jump to a sibling instance).
+        let resolvedPID: pid_t? = if let boundProvider = self.boundTargetPID {
+            boundProvider()
+        } else {
+            Apps.find(name)?.processIdentifier
+        }
+        guard let rootPID = resolvedPID else { return nil }
         let targets = Apps.familyPIDs(rootPID: rootPID)
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return []
@@ -205,6 +213,9 @@ public final class Executor {
 
     public func targetPID(at point: CGPoint?) -> pid_t? {
         if let name = targetApp {
+            if let boundProvider = boundTargetPID {
+                return boundProvider()
+            }
             return Apps.find(name)?.processIdentifier
         }
         if let p = point, let pid = Apps.pidAt(p, excluding: [ownPID]) { return pid }

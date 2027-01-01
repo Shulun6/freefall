@@ -1166,10 +1166,27 @@ class Session:
         await self.label("Listening")
 
     def _log_instant(self, kind, status, timings):
-        # Omit arguments, client errors and the placeholder model timestamps from raw().
+        # Omit arguments, raw error details and placeholder model timestamps from raw(),
+        # while preserving sanitized confirmation/refusal markers so callers can tell
+        # acknowledged actions apart from proved pre-dispatch refusals and unacknowledged input.
         try:
             for timing in timings:
-                safe = replace(timing, command=kind, extra={}, headers_t=None, line_start_t=None)
+                raw_extra = timing.extra if isinstance(timing.extra, dict) else {}
+                safe_extra = {}
+                for key in ("via", "input_emitted", "pre_dispatch_refusal"):
+                    if key in raw_extra and raw_extra[key] is not None:
+                        safe_extra[key] = raw_extra[key]
+                verdict = raw_extra.get("verdict")
+                if verdict in ("allow", "deny", "ask"):
+                    safe_extra["verdict"] = verdict
+                raw_err = raw_extra.get("error")
+                if isinstance(raw_err, str) and raw_err.strip():
+                    code = raw_err.split(":", 1)[0].strip()
+                    safe_extra["error"] = code if code else "error"
+                elif raw_err:
+                    safe_extra["error"] = "error"
+                safe_extra["acknowledged"] = not safe_extra.get("error") and safe_extra.get("verdict") != "deny"
+                safe = replace(timing, command=kind, extra=safe_extra, headers_t=None, line_start_t=None)
                 self.telemetry.event("timing", **safe.to_dict())
             self.telemetry.event("run_done", status=status, summary=kind, turns=0, commands=len(timings))
         except OSError:
@@ -1435,7 +1452,10 @@ class Session:
             case "tasks":
                 return [self.describe(t) for t in self.tasks.list()]
             case "task_status":
-                return self.describe(self.tasks.get(args["id"]))
+                desc = dict(self.describe(self.tasks.get(args["id"])))
+                desc["turn_busy"] = self.turn_busy()
+                desc["current_task_id"] = self.current
+                return desc
             case "set_mode":
                 self.idle()
                 self.validate_mode(args["mode"])
