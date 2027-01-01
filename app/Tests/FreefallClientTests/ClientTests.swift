@@ -1138,7 +1138,7 @@ import Testing
         #expect(missingOut.preDispatchRefusal == true)
     }
 
-    @Test func clientSessionPreDispatchRefusalsProveZeroInput() {
+    @Test func clientSessionPreDispatchRefusalsProveZeroInput() throws {
         var config = SessionConfig()
         config.mode = .dryRun
         config.captureEnabled = false
@@ -1150,7 +1150,7 @@ import Testing
         // 1. mode_unavailable (wire requests drive on a dry-run session)
         s.queue.append(WireCommand(cmdID: "c1", line: "click 10 20", frameSeq: nil, mode: "drive"))
         s.pump()
-        #expect(results.count == 1)
+        try #require(results.count == 1)
         #expect(results[0].ok == false)
         #expect(results[0].error == "mode_unavailable")
         #expect(results[0].via == "none")
@@ -1159,7 +1159,7 @@ import Testing
         // 2. bad_command (unparseable line before dispatch)
         s.queue.append(WireCommand(cmdID: "c2", line: "not_a_real_verb 1 2", frameSeq: nil, mode: "dry-run"))
         s.pump()
-        #expect(results.count == 2)
+        try #require(results.count == 2)
         #expect(results[1].ok == false)
         #expect(results[1].error?.hasPrefix("bad_command:") == true)
         #expect(results[1].via == "none")
@@ -1168,18 +1168,19 @@ import Testing
         // 3. stale_target in runElement (unknown element table)
         s.queue.append(WireCommand(cmdID: "c3", line: "press #1", frameSeq: nil, mode: "dry-run", element: WireCommand.ElementRef(table: "99", n: 1)))
         s.pump()
-        #expect(results.count == 3)
+        try #require(results.count == 3)
         #expect(results[2].ok == false)
         #expect(results[2].error == "stale_target")
         #expect(results[2].via == "none")
         #expect(results[2].preDispatchRefusal == true)
 
         // 4. stale_target in pump (pixel frame changed since frame_seq)
-        s.history.record(seq: 1, ts: 1.0, changedRect: [])
-        s.history.record(seq: 2, ts: 1.5, changedRect: [100, 100, 50, 50])
+        let now = s.clock.now()
+        s.history.record(seq: 1, ts: now - 2, changedRect: [])
+        s.history.record(seq: 2, ts: now, changedRect: [100, 100, 50, 50])
         s.queue.append(WireCommand(cmdID: "c4", line: "click 120 120", frameSeq: 1, mode: "dry-run"))
         s.pump()
-        #expect(results.count == 4)
+        try #require(results.count == 4)
         #expect(results[3].ok == false)
         #expect(results[3].error == "stale_target")
         #expect(results[3].via == "none")
