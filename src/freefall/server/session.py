@@ -1165,6 +1165,23 @@ class Session:
         await self.publish_tasks()
         await self.label("Listening")
 
+    KNOWN_INSTANT_ERROR_CODES = frozenset(
+        {
+            "no acknowledgement",
+            "open_scheme_refused",
+            "open_invalid_url",
+            "open_not_found",
+            "off_target_app",
+            "off_target_window",
+            "stale_target",
+            "mode_unavailable",
+            "guide_mode",
+            "bad_command",
+            "no_frame_mapping",
+            "ax_focus_failed",
+        }
+    )
+
     def _log_instant(self, kind, status, timings):
         # Omit arguments, raw error details and placeholder model timestamps from raw(),
         # while preserving sanitized confirmation/refusal markers so callers can tell
@@ -1182,9 +1199,9 @@ class Session:
                 raw_err = raw_extra.get("error")
                 if isinstance(raw_err, str) and raw_err.strip():
                     code = raw_err.split(":", 1)[0].strip()
-                    safe_extra["error"] = code if code else "error"
+                    safe_extra["error"] = code if code in self.KNOWN_INSTANT_ERROR_CODES else "client_error"
                 elif raw_err:
-                    safe_extra["error"] = "error"
+                    safe_extra["error"] = "client_error"
                 safe_extra["acknowledged"] = not safe_extra.get("error") and safe_extra.get("verdict") != "deny"
                 safe = replace(timing, command=kind, extra=safe_extra, headers_t=None, line_start_t=None)
                 self.telemetry.event("timing", **safe.to_dict())
@@ -1452,9 +1469,11 @@ class Session:
             case "tasks":
                 return [self.describe(t) for t in self.tasks.list()]
             case "task_status":
-                desc = dict(self.describe(self.tasks.get(args["id"])))
-                desc["turn_busy"] = self.turn_busy()
-                desc["current_task_id"] = self.current
+                desc = self.describe(self.tasks.get(args["id"]))
+                if args.get("include_runtime"):
+                    desc = dict(desc)
+                    desc["turn_busy"] = self.turn_busy()
+                    desc["current_task_id"] = self.current
                 return desc
             case "set_mode":
                 self.idle()
