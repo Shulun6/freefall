@@ -143,6 +143,10 @@ public final class Executor {
             let ownerName = w[kCGWindowOwnerName as String] as? String
             let winName = w[kCGWindowName as String] as? String ?? ""
             let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            // The system cursor can cover the click point but never receives the click.
+            if ownerName == "Window Server", winName == "Cursor", layer == Int(CGWindowLevelForKey(.cursorWindow)) {
+                continue
+            }
             // macOS 15 exposes two fullscreen click-through system overlay containers
             // ("Notification Center" at layer 23 and "Dock" at layer 20 covering the full
             // display from origin 0,0). Skip only those fullscreen backdrops so real
