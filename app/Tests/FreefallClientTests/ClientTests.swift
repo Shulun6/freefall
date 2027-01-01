@@ -294,6 +294,57 @@ import Testing
         #expect(refused([base], 50, 50))
     }
 
+    /// Quartz reported this 17 x 23 pt window over the pointer during repeated clicks.
+    private var cursorRow: [String: Any] {
+        var cursor = row(173, layer: 2_147_483_630, 87, 244, 17, 23, number: 3, name: "Window Server")
+        cursor[kCGWindowName as String] = "Cursor"
+        return cursor
+    }
+
+    @Test func clickStackSkipsOnlyTheSystemCursor() {
+        let target = row(500, layer: 0, 0, 0, 800, 600, name: "FixtureApp")
+        func stack(_ top: [String: Any]) -> [StackedWindow] {
+            Executor.clickStack([top, target], targets: [500], own: 700, ownClickThrough: [], ownTakingClicks: [])
+        }
+        let visible = stack(cursorRow)
+        #expect(visible.first?.isTarget == true)
+        #expect(CaptureSource.offTarget([OSEvent(.mouseDown, x: 91.2, y: 248)], stack: visible, pointer: (0, 0)) == nil)
+
+        // Change one attribute at a time, keeping the exact cursor bounds.
+        let level = Int(CGWindowLevelForKey(.cursorWindow))
+        let changes: [(CFString, Any?)] = [
+            (kCGWindowOwnerName, "OtherApp"), (kCGWindowName, "Overlay"), (kCGWindowName, nil),
+            (kCGWindowLayer, level - 1), (kCGWindowLayer, level + 1),
+        ]
+        for (key, value) in changes {
+            var other = cursorRow
+            other[key as String] = value
+            #expect(stack(other).first?.isTarget == false)
+        }
+    }
+
+    @Test func clickStackStillBlocksWindowsUnderTheCursor() {
+        let target = row(500, layer: 0, 0, 0, 800, 600, name: "FixtureApp")
+        let mapping = Mapping(shotW: 1000, shotH: 750, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 800, heightPt: 600, scale: 1))
+        for (owner, title, layer) in [
+            ("Window Server", "Menu Bar", 24), ("Window Server", "Lock Screen", 1000),
+            ("UserNotificationCenter", "", 8), ("CoreServicesUIAgent", "", 8), ("SecurityAgent", "", 8),
+            ("Notification Center", "Notification Center", 23), ("Dock", "Dock", 20), ("OtherApp", "", 0),
+        ] {
+            var blocker = row(600, layer: layer, 0, 240, 800, 24, name: owner)
+            blocker[kCGWindowName as String] = title
+            let stack = Executor.clickStack([cursorRow, blocker, target], target: 500, own: 700, ownClickThrough: [], ownTakingClicks: [])
+            #expect(stack.first == StackedWindow(x: 0, y: 240, w: 800, h: 24, isTarget: false, owner: owner))
+            let poster = RecordingPoster()
+            let ex = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
+            ex.windowStack = { stack }
+            let result = ex.execute(.click(x: 114, y: 310, button: .left, count: 1), mapping: mapping)
+            #expect(result.preDispatchRefusal && result.error == "off_target_window: blocked by another app's window")
+            #expect(result.localNote == "Blocked by \(owner)")
+            #expect(poster.log.isEmpty && ex.postedCount == 0)
+        }
+    }
+
     /// macOS 15 exposes fullscreen click-through system containers for Notification Center
     /// (layer 23) and Dock (layer 20). Skip only those fullscreen backdrops; real banners,
     /// the visible Dock bar, and UserNotificationCenter privacy dialogs must still block.
