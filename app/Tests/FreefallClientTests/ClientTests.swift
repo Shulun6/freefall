@@ -972,13 +972,38 @@ import Testing
     }
 
     @Test func clickStackAcceptsSiblingBundleFamilyPIDsAndBlocksExternalApps() {
+        // Instance A (root 101) with direct helper (202) and grandchild tooltip/popover (303),
+        // plus a separate Instance B (root 501) of the same app with its own helper (502),
+        // plus an unrelated external app (Finder 999) and a cycle (700 <-> 701).
+        let processTable: [(pid: pid_t, ppid: pid_t)] = [
+            (pid: 101, ppid: 1),
+            (pid: 202, ppid: 101),
+            (pid: 303, ppid: 202),
+            (pid: 501, ppid: 1),
+            (pid: 502, ppid: 501),
+            (pid: 999, ppid: 1),
+            (pid: 700, ppid: 701),
+            (pid: 701, ppid: 700),
+        ]
+        let familyA = Apps.descendantPIDs(root: 101, processes: processTable)
+        #expect(familyA == [101, 202, 303])
+        #expect(!familyA.contains(501))
+        #expect(!familyA.contains(502))
+
         let info: [[String: Any]] = [
             [
-                kCGWindowOwnerPID as String: NSNumber(value: 202),
-                kCGWindowOwnerName as String: "Doubao Browser",
+                kCGWindowOwnerPID as String: NSNumber(value: 303),
+                kCGWindowOwnerName as String: "Doubao Helper",
                 kCGWindowLayer as String: NSNumber(value: 3),
                 kCGWindowAlpha as String: NSNumber(value: 1.0),
                 kCGWindowBounds as String: ["X": CGFloat(100), "Y": CGFloat(100), "Width": CGFloat(80), "Height": CGFloat(30)],
+            ],
+            [
+                kCGWindowOwnerPID as String: NSNumber(value: 501),
+                kCGWindowOwnerName as String: "Doubao",
+                kCGWindowLayer as String: NSNumber(value: 0),
+                kCGWindowAlpha as String: NSNumber(value: 1.0),
+                kCGWindowBounds as String: ["X": CGFloat(400), "Y": CGFloat(100), "Width": CGFloat(200), "Height": CGFloat(200)],
             ],
             [
                 kCGWindowOwnerPID as String: NSNumber(value: 101),
@@ -995,11 +1020,22 @@ import Testing
                 kCGWindowBounds as String: ["X": CGFloat(810), "Y": CGFloat(0), "Width": CGFloat(300), "Height": CGFloat(300)],
             ],
         ]
-        let stack = Executor.clickStack(info, targets: [101, 202], own: 50, ownClickThrough: [], ownTakingClicks: [])
-        #expect(stack.count == 3)
-        #expect(stack[0].isTarget == true)  // Doubao Browser helper/tooltip
-        #expect(stack[1].isTarget == true)  // Doubao main window
-        #expect(stack[2].isTarget == false) // External app still blocked
+        let stack = Executor.clickStack(info, targets: familyA, own: 50, ownClickThrough: [], ownTakingClicks: [])
+        #expect(stack.count == 4)
+        #expect(stack[0].isTarget == true)  // Instance A grandchild helper/tooltip allowed
+        #expect(stack[1].isTarget == false) // Instance B (different root PID) strictly blocked!
+        #expect(stack[2].isTarget == true)  // Instance A main window allowed
+        #expect(stack[3].isTarget == false) // External app strictly blocked
+
+        // Clicking inside Instance A's tooltip passes; clicking where Instance B overlaps Instance A is blocked.
+        let clickTooltip = [OSEvent(.mouseDown, x: 120, y: 115, button: .left)]
+        #expect(CaptureSource.offTarget(clickTooltip, stack: stack, pointer: (0, 0)) == nil)
+        let clickInstanceB = [OSEvent(.mouseDown, x: 450, y: 150, button: .left)]
+        #expect(CaptureSource.offTarget(clickInstanceB, stack: stack, pointer: (0, 0))?.blocker?.owner == "Doubao")
+
+        // Live Darwin process table must at least include our own current PID.
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+        #expect(Apps.familyPIDs(rootPID: selfPID).contains(selfPID))
     }
 
     @Test func sideEffectFailuresNeverReportPreDispatchRefusal() {

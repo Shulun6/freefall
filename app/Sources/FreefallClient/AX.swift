@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Darwin
 
 /// Thin, fail-soft wrapper over the Accessibility API. Every call returns nil
 /// or false instead of throwing, so the executor can fall back to events.
@@ -215,24 +216,76 @@ public enum Apps {
         return NSString.path(withComponents: Array(prefix))
     }
 
-    /// All running PIDs belonging to the same outermost `.app` bundle family as `app`
-    /// (including nested helper apps such as Chromium/Electron browser processes that own
-    /// tooltips, popovers, or auxiliary panels).
-    public static func familyPIDs(
-        for app: NSRunningApplication,
-        running: [NSRunningApplication] = NSWorkspace.shared.runningApplications
+    /// Collect `root` and every descendant PID in its OS parent-child process tree.
+    /// Ignores `pid <= 0`, `ppid <= 1`, self-loops, and cycles so sibling/other app
+    /// instances (including another version or profile of the same `.app`) are never included.
+    public static func descendantPIDs(
+        root: pid_t,
+        processes: [(pid: pid_t, ppid: pid_t)]
     ) -> Set<pid_t> {
-        var pids: Set<pid_t> = [app.processIdentifier]
-        guard let root = outerAppBundlePath(for: app.bundleURL ?? app.executableURL)?.lowercased() else {
-            return pids
+        guard root > 0 else { return [] }
+        var childrenByParent: [pid_t: [pid_t]] = [:]
+        for entry in processes {
+            guard entry.pid > 0, entry.ppid > 1, entry.pid != entry.ppid else { continue }
+            childrenByParent[entry.ppid, default: []].append(entry.pid)
         }
-        for other in running {
-            let otherRoot = outerAppBundlePath(for: other.bundleURL ?? other.executableURL)?.lowercased()
-            if otherRoot == root {
-                pids.insert(other.processIdentifier)
+        var visited: Set<pid_t> = [root]
+        var queue: [pid_t] = [root]
+        var idx = 0
+        while idx < queue.count {
+            let current = queue[idx]
+            idx += 1
+            if let children = childrenByParent[current] {
+                for child in children where visited.insert(child).inserted {
+                    queue.append(child)
+                }
             }
         }
-        return pids
+        return visited
+    }
+
+    /// Snapshot live `(pid, ppid)` pairs from Darwin libproc without spawning a subprocess.
+    public static func liveProcessTable() -> [(pid: pid_t, ppid: pid_t)] {
+        let estimatedBytes = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)
+        guard estimatedBytes > 0 else { return [] }
+        let stride = MemoryLayout<pid_t>.stride
+        let capacity = Int(estimatedBytes) / stride + 64
+        var pids = [pid_t](repeating: 0, count: capacity)
+        let filledBytes = pids.withUnsafeMutableBufferPointer { buf -> Int32 in
+            proc_listpids(UInt32(PROC_ALL_PIDS), 0, buf.baseAddress, Int32(buf.count * stride))
+        }
+        guard filledBytes > 0 else { return [] }
+        let count = min(Int(filledBytes) / stride, pids.count)
+        var table: [(pid: pid_t, ppid: pid_t)] = []
+        table.reserveCapacity(count)
+        let infoSize = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        for i in 0..<count {
+            let pid = pids[i]
+            guard pid > 0 else { continue }
+            var info = proc_bsdinfo()
+            let got = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, infoSize)
+            if got == infoSize {
+                table.append((pid: pid, ppid: pid_t(info.pbi_ppid)))
+            }
+        }
+        return table
+    }
+
+    /// All running PIDs belonging to the target instance's OS process tree (`rootPID` and
+    /// all direct/indirect descendants, such as Electron/Chromium helpers, menus, tooltips,
+    /// popovers, and sheets), strictly excluding sibling instances with a different root PID.
+    public static func familyPIDs(
+        rootPID: pid_t,
+        processes: [(pid: pid_t, ppid: pid_t)]? = nil
+    ) -> Set<pid_t> {
+        descendantPIDs(root: rootPID, processes: processes ?? liveProcessTable())
+    }
+
+    public static func familyPIDs(
+        for app: NSRunningApplication,
+        processes: [(pid: pid_t, ppid: pid_t)]? = nil
+    ) -> Set<pid_t> {
+        familyPIDs(rootPID: app.processIdentifier, processes: processes)
     }
 
     public static var frontmost: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
