@@ -972,23 +972,62 @@ import Testing
     }
 
     @Test func clickStackAcceptsSiblingBundleFamilyPIDsAndBlocksExternalApps() {
-        // Instance A (root 101) with direct helper (202) and grandchild tooltip/popover (303),
+        // Instance A (root 101) with direct helper (202) and grandchild tooltip/popover (303)
+        // inside the same `/Applications/Doubao.app` bundle,
+        // plus an unrelated external app (404, Chrome) and plain binary (405) spawned by Instance A,
+        // plus a descendant (406) whose executable path cannot be resolved (fail closed),
         // plus a separate Instance B (root 501) of the same app with its own helper (502),
         // plus an unrelated external app (Finder 999) and a cycle (700 <-> 701).
         let processTable: [(pid: pid_t, ppid: pid_t)] = [
             (pid: 101, ppid: 1),
             (pid: 202, ppid: 101),
             (pid: 303, ppid: 202),
+            (pid: 404, ppid: 101),
+            (pid: 405, ppid: 202),
+            (pid: 406, ppid: 101),
             (pid: 501, ppid: 1),
             (pid: 502, ppid: 501),
             (pid: 999, ppid: 1),
             (pid: 700, ppid: 701),
             (pid: 701, ppid: 700),
         ]
-        let familyA = Apps.descendantPIDs(root: 101, processes: processTable)
+        let execPaths: [pid_t: String] = [
+            101: "/Applications/Doubao.app/Contents/MacOS/Doubao",
+            202: "/Applications/Doubao.app/Contents/Frameworks/Doubao Helper.app/Contents/MacOS/Doubao Helper",
+            303: "/Applications/Doubao.app/Contents/Helpers/Doubao Popover.app/Contents/MacOS/Doubao Popover",
+            404: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            405: "/usr/local/bin/external-gui-tool",
+            501: "/Applications/Doubao.app/Contents/MacOS/Doubao",
+            502: "/Applications/Doubao.app/Contents/Frameworks/Doubao Helper.app/Contents/MacOS/Doubao Helper",
+            999: "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder",
+        ]
+        let familyA = Apps.familyPIDs(rootPID: 101, processes: processTable, executablePath: { execPaths[$0] })
         #expect(familyA == [101, 202, 303])
-        #expect(!familyA.contains(501))
+        #expect(!familyA.contains(404)) // Child in different .app bundle strictly blocked
+        #expect(!familyA.contains(405)) // Non-bundle child binary strictly blocked
+        #expect(!familyA.contains(406)) // Unresolvable child path fails closed
+        #expect(!familyA.contains(501)) // Sibling instance strictly blocked
         #expect(!familyA.contains(502))
+
+        // Terminal.app spawning zsh -> Google Chrome.app must block Chrome even though it is in the PID tree.
+        let terminalTree: [(pid: pid_t, ppid: pid_t)] = [
+            (pid: 800, ppid: 1),
+            (pid: 801, ppid: 800),
+            (pid: 802, ppid: 801),
+        ]
+        let terminalPaths: [pid_t: String] = [
+            800: "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+            801: "/bin/zsh",
+            802: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        ]
+        #expect(Apps.familyPIDs(rootPID: 800, processes: terminalTree, executablePath: { terminalPaths[$0] }) == [800])
+
+        // Non-.app root binary fails closed for descendants while keeping rootPID itself.
+        let cliPaths: [pid_t: String] = [
+            800: "/usr/local/bin/my-cli",
+            801: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        ]
+        #expect(Apps.familyPIDs(rootPID: 800, processes: terminalTree, executablePath: { cliPaths[$0] }) == [800])
 
         let info: [[String: Any]] = [
             [
@@ -997,6 +1036,13 @@ import Testing
                 kCGWindowLayer as String: NSNumber(value: 3),
                 kCGWindowAlpha as String: NSNumber(value: 1.0),
                 kCGWindowBounds as String: ["X": CGFloat(100), "Y": CGFloat(100), "Width": CGFloat(80), "Height": CGFloat(30)],
+            ],
+            [
+                kCGWindowOwnerPID as String: NSNumber(value: 404),
+                kCGWindowOwnerName as String: "Google Chrome",
+                kCGWindowLayer as String: NSNumber(value: 0),
+                kCGWindowAlpha as String: NSNumber(value: 1.0),
+                kCGWindowBounds as String: ["X": CGFloat(220), "Y": CGFloat(100), "Width": CGFloat(150), "Height": CGFloat(150)],
             ],
             [
                 kCGWindowOwnerPID as String: NSNumber(value: 501),
@@ -1021,20 +1067,24 @@ import Testing
             ],
         ]
         let stack = Executor.clickStack(info, targets: familyA, own: 50, ownClickThrough: [], ownTakingClicks: [])
-        #expect(stack.count == 4)
+        #expect(stack.count == 5)
         #expect(stack[0].isTarget == true)  // Instance A grandchild helper/tooltip allowed
-        #expect(stack[1].isTarget == false) // Instance B (different root PID) strictly blocked!
-        #expect(stack[2].isTarget == true)  // Instance A main window allowed
-        #expect(stack[3].isTarget == false) // External app strictly blocked
+        #expect(stack[1].isTarget == false) // Spawned external app (different .app bundle) strictly blocked!
+        #expect(stack[2].isTarget == false) // Instance B (different root PID) strictly blocked!
+        #expect(stack[3].isTarget == true)  // Instance A main window allowed
+        #expect(stack[4].isTarget == false) // External app strictly blocked
 
-        // Clicking inside Instance A's tooltip passes; clicking where Instance B overlaps Instance A is blocked.
+        // Clicking inside Instance A's tooltip passes; clicking spawned Chrome or Instance B is blocked.
         let clickTooltip = [OSEvent(.mouseDown, x: 120, y: 115, button: .left)]
         #expect(CaptureSource.offTarget(clickTooltip, stack: stack, pointer: (0, 0)) == nil)
+        let clickSpawnedChrome = [OSEvent(.mouseDown, x: 260, y: 150, button: .left)]
+        #expect(CaptureSource.offTarget(clickSpawnedChrome, stack: stack, pointer: (0, 0))?.blocker?.owner == "Google Chrome")
         let clickInstanceB = [OSEvent(.mouseDown, x: 450, y: 150, button: .left)]
         #expect(CaptureSource.offTarget(clickInstanceB, stack: stack, pointer: (0, 0))?.blocker?.owner == "Doubao")
 
-        // Live Darwin process table must at least include our own current PID.
+        // Live Darwin process table + proc_pidpath must at least include our own current PID.
         let selfPID = ProcessInfo.processInfo.processIdentifier
+        #expect(Apps.executablePath(for: selfPID)?.isEmpty == false)
         #expect(Apps.familyPIDs(rootPID: selfPID).contains(selfPID))
     }
 

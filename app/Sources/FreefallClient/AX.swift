@@ -210,10 +210,20 @@ public enum Apps {
     /// `/Applications/Doubao.app/Contents/Helpers/Doubao Browser.app` -> `/Applications/Doubao.app`).
     public static func outerAppBundlePath(for url: URL?) -> String? {
         guard let url else { return nil }
-        let comps = url.standardizedFileURL.pathComponents
+        let comps = url.resolvingSymlinksInPath().standardizedFileURL.pathComponents
         guard let idx = comps.firstIndex(where: { $0.lowercased().hasSuffix(".app") }) else { return nil }
         let prefix = comps[0...idx]
         return NSString.path(withComponents: Array(prefix))
+    }
+
+    /// Resolve the live executable path for `pid` via Darwin `proc_pidpath` without spawning a subprocess.
+    public static func executablePath(for pid: pid_t) -> String? {
+        guard pid > 0 else { return nil }
+        let maxPathSize = Int(MAXPATHLEN) * 4
+        var buffer = [CChar](repeating: 0, count: maxPathSize)
+        let len = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        guard len > 0 else { return nil }
+        return String(cString: buffer)
     }
 
     /// Collect `root` and every descendant PID in its OS parent-child process tree.
@@ -272,20 +282,46 @@ public enum Apps {
     }
 
     /// All running PIDs belonging to the target instance's OS process tree (`rootPID` and
-    /// all direct/indirect descendants, such as Electron/Chromium helpers, menus, tooltips,
-    /// popovers, and sheets), strictly excluding sibling instances with a different root PID.
+    /// direct/indirect descendants, such as Electron/Chromium helpers, menus, tooltips,
+    /// popovers, and sheets) whose executable lives inside the same outermost `.app` bundle
+    /// as `rootPID`.
+    ///
+    /// Requiring both OS lineage and outermost `.app` bundle match blocks:
+    /// - sibling instances / other versions of the same app (different root PID)
+    /// - unrelated external GUI apps forked/exec'd by the target (e.g. Terminal/IDE launching Chrome)
+    ///
+    /// Fails closed for descendants when `rootPID` has no enclosing `.app` bundle or when a
+    /// descendant's executable path cannot be resolved, while always including `rootPID` itself.
     public static func familyPIDs(
         rootPID: pid_t,
-        processes: [(pid: pid_t, ppid: pid_t)]? = nil
+        processes: [(pid: pid_t, ppid: pid_t)]? = nil,
+        executablePath: ((pid_t) -> String?)? = nil
     ) -> Set<pid_t> {
-        descendantPIDs(root: rootPID, processes: processes ?? liveProcessTable())
+        guard rootPID > 0 else { return [] }
+        let resolvePath = executablePath ?? { Self.executablePath(for: $0) }
+        guard let rootExec = resolvePath(rootPID),
+              let rootBundle = outerAppBundlePath(for: URL(fileURLWithPath: rootExec))?.lowercased()
+        else {
+            return [rootPID]
+        }
+        let descendants = descendantPIDs(root: rootPID, processes: processes ?? liveProcessTable())
+        var allowed: Set<pid_t> = [rootPID]
+        for pid in descendants where pid != rootPID {
+            guard let childExec = resolvePath(pid),
+                  let childBundle = outerAppBundlePath(for: URL(fileURLWithPath: childExec))?.lowercased(),
+                  childBundle == rootBundle
+            else { continue }
+            allowed.insert(pid)
+        }
+        return allowed
     }
 
     public static func familyPIDs(
         for app: NSRunningApplication,
-        processes: [(pid: pid_t, ppid: pid_t)]? = nil
+        processes: [(pid: pid_t, ppid: pid_t)]? = nil,
+        executablePath: ((pid_t) -> String?)? = nil
     ) -> Set<pid_t> {
-        familyPIDs(rootPID: app.processIdentifier, processes: processes)
+        familyPIDs(rootPID: app.processIdentifier, processes: processes, executablePath: executablePath)
     }
 
     public static var frontmost: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
