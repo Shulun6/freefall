@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Darwin
+import FreefallCore
 
 /// Thin, fail-soft wrapper over the Accessibility API. Every call returns nil
 /// or false instead of throwing, so the executor can fall back to events.
@@ -210,10 +211,20 @@ public enum Apps {
     /// `/Applications/Doubao.app/Contents/Helpers/Doubao Browser.app` -> `/Applications/Doubao.app`).
     public static func outerAppBundlePath(for url: URL?) -> String? {
         guard let url else { return nil }
-        let comps = url.standardizedFileURL.pathComponents
+        let comps = url.resolvingSymlinksInPath().standardizedFileURL.pathComponents
         guard let idx = comps.firstIndex(where: { $0.lowercased().hasSuffix(".app") }) else { return nil }
         let prefix = comps[0...idx]
         return NSString.path(withComponents: Array(prefix))
+    }
+
+    /// Resolve the live executable path for `pid` via Darwin `proc_pidpath` without spawning a subprocess.
+    public static func executablePath(for pid: pid_t) -> String? {
+        guard pid > 0 else { return nil }
+        let maxPathSize = Int(MAXPATHLEN) * 4
+        var buffer = [CChar](repeating: 0, count: maxPathSize)
+        let len = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        guard len > 0 else { return nil }
+        return String(cString: buffer)
     }
 
     /// Collect `root` and every descendant PID in its OS parent-child process tree.
@@ -272,20 +283,46 @@ public enum Apps {
     }
 
     /// All running PIDs belonging to the target instance's OS process tree (`rootPID` and
-    /// all direct/indirect descendants, such as Electron/Chromium helpers, menus, tooltips,
-    /// popovers, and sheets), strictly excluding sibling instances with a different root PID.
+    /// direct/indirect descendants, such as Electron/Chromium helpers, menus, tooltips,
+    /// popovers, and sheets) whose executable lives inside the same outermost `.app` bundle
+    /// as `rootPID`.
+    ///
+    /// Requiring both OS lineage and outermost `.app` bundle match blocks:
+    /// - sibling instances / other versions of the same app (different root PID)
+    /// - unrelated external GUI apps forked/exec'd by the target (e.g. Terminal/IDE launching Chrome)
+    ///
+    /// Fails closed for descendants when `rootPID` has no enclosing `.app` bundle or when a
+    /// descendant's executable path cannot be resolved, while always including `rootPID` itself.
     public static func familyPIDs(
         rootPID: pid_t,
-        processes: [(pid: pid_t, ppid: pid_t)]? = nil
+        processes: [(pid: pid_t, ppid: pid_t)]? = nil,
+        executablePath: ((pid_t) -> String?)? = nil
     ) -> Set<pid_t> {
-        descendantPIDs(root: rootPID, processes: processes ?? liveProcessTable())
+        guard rootPID > 0 else { return [] }
+        let resolvePath = executablePath ?? { Self.executablePath(for: $0) }
+        guard let rootExec = resolvePath(rootPID),
+              let rootBundle = outerAppBundlePath(for: URL(fileURLWithPath: rootExec))?.lowercased()
+        else {
+            return [rootPID]
+        }
+        let descendants = descendantPIDs(root: rootPID, processes: processes ?? liveProcessTable())
+        var allowed: Set<pid_t> = [rootPID]
+        for pid in descendants where pid != rootPID {
+            guard let childExec = resolvePath(pid),
+                  let childBundle = outerAppBundlePath(for: URL(fileURLWithPath: childExec))?.lowercased(),
+                  childBundle == rootBundle
+            else { continue }
+            allowed.insert(pid)
+        }
+        return allowed
     }
 
     public static func familyPIDs(
         for app: NSRunningApplication,
-        processes: [(pid: pid_t, ppid: pid_t)]? = nil
+        processes: [(pid: pid_t, ppid: pid_t)]? = nil,
+        executablePath: ((pid_t) -> String?)? = nil
     ) -> Set<pid_t> {
-        familyPIDs(rootPID: app.processIdentifier, processes: processes)
+        familyPIDs(rootPID: app.processIdentifier, processes: processes, executablePath: executablePath)
     }
 
     public static var frontmost: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
@@ -304,5 +341,35 @@ public enum Apps {
             if r.contains(p) { return pid }
         }
         return nil
+    }
+}
+
+/// Pins a target-restricted session to a single concrete process instance (`pid` + kernel
+/// start time). Once bound, if that process exits or its PID is recycled by another process,
+/// `activePID` fails closed (`nil`) instead of silently switching to a sibling instance of
+/// the same application name.
+public final class TargetInstanceBinding {
+    public private(set) var pinned: ProcessIdentity?
+    public var resolveApp: (String) -> pid_t? = { Apps.find($0)?.processIdentifier }
+    public var identifyProcess: (pid_t) -> ProcessIdentity? = { ProcessIdentity.of($0) }
+
+    public init() {}
+
+    public func pin(_ identity: ProcessIdentity) {
+        if pinned == nil { pinned = identity }
+    }
+
+    public func activePID(for targetApp: String, externalBound: ProcessIdentity? = nil) -> pid_t? {
+        if let ext = externalBound {
+            pin(ext)
+        }
+        if let id = pinned {
+            return identifyProcess(id.pid) == id ? id.pid : nil
+        }
+        guard let pid = resolveApp(targetApp), let id = identifyProcess(pid) else {
+            return nil
+        }
+        pinned = id
+        return id.pid
     }
 }

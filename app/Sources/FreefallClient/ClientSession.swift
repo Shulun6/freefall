@@ -160,6 +160,7 @@ public final class ClientSession {
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
     var lastRanCmd: String?  // cmd_id of the last command this client finished
     var seenCmds = SeenCommands()  // each cmd_id runs once per session
+    let targetBinding = TargetInstanceBinding()
     var readingFocus = false
     var stateTimer: Timer?
 
@@ -185,7 +186,13 @@ public final class ClientSession {
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
         connection = BrainConnection(url: config.brainURL)
         history = FrameHistory(staleMs: config.staleMs)
-        executor.boundTargetPID = { [weak self] in self?.capturer?.bound?.pid }
+        if let target = config.targetApp, executor.restrictClicksToTarget {
+            _ = targetBinding.activePID(for: target)
+        }
+        executor.boundTargetPID = { [weak self] in
+            guard let self, let target = self.config.targetApp else { return nil }
+            return self.targetBinding.activePID(for: target, externalBound: self.capturer?.bound)
+        }
         let browser: () -> URL? = { [weak self] in
             guard let self, let target = self.config.targetApp else { return nil }
             let bound = self.capturer?.bound
@@ -459,7 +466,7 @@ public final class ClientSession {
         if let check = targetFrontmostCheck { return check() }
         guard let frontmostPid = Apps.frontmost?.processIdentifier else { return false }
         guard let t = config.targetApp else { return false }
-        guard let rootPID = capturer?.bound?.pid ?? Apps.find(t)?.processIdentifier else { return false }
+        guard let rootPID = targetBinding.activePID(for: t, externalBound: capturer?.bound) else { return false }
         return Apps.familyPIDs(rootPID: rootPID).contains(frontmostPid)
     }
 
