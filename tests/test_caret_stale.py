@@ -27,7 +27,7 @@ def cell():
     return image
 
 
-def dispatch(before, after, *, refused):
+def dispatch(before, after, *, refused, click="click 48 48"):
     session = Session(Config(), ws=object())
     try:
         session.cmd_id = "click"
@@ -35,7 +35,7 @@ def dispatch(before, after, *, refused):
         session.request = AsyncMock(return_value={"ok": True, "observed": {"via": "dry-run"}})
         session.ring.push(before)
         session.ring.push(after)
-        result = asyncio.run(WireSink(session).execute(parse_line("click 48 48"), before))
+        result = asyncio.run(WireSink(session).execute(parse_line(click), before))
         if refused:
             session.request.assert_not_awaited()
             assert result.error == "stale_target"
@@ -116,3 +116,44 @@ def test_mapping_or_window_change_with_identical_content(change):
         after = shot(cell(), **meta)
     assert stale(parse_line("click 48 48"), before, after, before.t + 0.1)
     dispatch(before, after, refused=True)
+
+
+@pytest.mark.parametrize("change", ["badge", "icon", "text"])
+def test_remote_blink_does_not_mask_faint_controls(change):
+    before = Image.new("RGB", (96, 96), "white")
+    after = before.copy()
+    draw = ImageDraw.Draw(after)
+    draw.line((33, 38, 33, 57), fill="black")
+    if change == "text":
+        draw.text((45, 42), "ok", fill="#d2d2d2")
+    else:
+        draw.rectangle((47, 46, 51, 50), fill="#ffffb8" if change == "badge" else "#c3dcff")
+    dispatch(shot(before), shot(after), refused=True)
+
+
+@pytest.mark.parametrize("point", ["0 0", "0 48", "48 0", "95 95"])
+def test_edge_click_does_not_dilute_mean_with_padding(point):
+    before = Image.new("RGB", (96, 96), "white")
+    after = Image.new("RGB", before.size, "#fcfcfc")
+    dispatch(shot(before), shot(after), refused=True, click=f"click {point}")
+
+
+@pytest.mark.parametrize("change", ["caret", "text", "button", "icon"])
+def test_bilinear_retina_click(change):
+    # Same source rectangles and pixel-centre mapping as CaretStaleTests.
+    source = Image.new("RGB", (1512, 945), "white")
+    draw = ImageDraw.Draw(source)
+    draw.rectangle((757, 463, 758, 485), fill="black")
+    if change == "text":
+        draw.rectangle((753, 463, 762, 465), fill="black")
+    elif change == "button":
+        draw.rectangle((753, 463, 762, 485), fill="black")
+    elif change == "icon":
+        draw.rectangle((763, 471, 766, 477), fill="#c3dcff")
+    scale = 1512 / 1280
+    after = source.transform((1280, 800), Image.Transform.AFFINE, (scale, 0, 0, 0, scale, 0), Image.Resampling.BILINEAR)
+    if change == "caret":
+        assert [255 - after.getpixel((x, 402))[0] for x in range(640, 643)] == [24, 255, 140]
+    off, on = shot(Image.new("RGB", after.size, "white")), shot(after)
+    for first, second in ((off, on), (on, off)):
+        dispatch(first, second, refused=change != "caret", click="click 642 402")

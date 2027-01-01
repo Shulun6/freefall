@@ -7,7 +7,7 @@ import uuid
 from contextlib import suppress
 from io import BytesIO
 
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image, ImageChops, ImageFilter, ImageStat
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
@@ -59,13 +59,23 @@ def crop_png(frame, a):
 READS_ITS_FRAME = frozenset({"inspect"})
 
 
-def _click_changed(before: Image.Image, after: Image.Image) -> bool:
-    """Check the central 17x17. Padding lets us see the ends of a caret
-    and distinguish it from a long divider or the edge of a moving window."""
-    target = (8, 32, 25, 49)
+def _micro_noise(rgb: Image.Image, mask: Image.Image | None = None) -> bool:
+    stats = ImageStat.Stat(rgb, mask)
+    return max(hi for _, hi in stats.extrema) <= 6 and max(stats.mean) <= 2
+
+
+def _click_changed(before: Image.Image, after: Image.Image, x: int, y: int) -> bool:
+    """Check the visible part of the 17x17 target. Use extra context to
+    distinguish the ends of a caret from a divider or moving window."""
+    if not (0 <= x < before.width and 0 <= y < before.height):
+        return True
+    context = (x - 16, y - 40, x + 17, y + 41)
+    # In context coordinates the click is (16, 40). Never average in PIL's
+    # black padding when a click is close to the edge of the screen.
+    target = (max(8, 16 - x), max(32, 40 - y), min(25, 16 + before.width - x), min(49, 40 + before.height - y))
+    before, after = before.crop(context).convert("RGB"), after.crop(context).convert("RGB")
     rgb = ImageChops.difference(before, after)
-    patch = rgb.crop(target)
-    if max(hi for _, hi in patch.getextrema()) <= 6 and max(ImageStat.Stat(patch).mean) <= 2:
+    if _micro_noise(rgb.crop(target)):
         return False
 
     # JPEG ringing can extend across an 8px block. Require a solid, high
@@ -78,23 +88,33 @@ def _click_changed(before: Image.Image, after: Image.Image) -> bool:
     left, top, right, bottom = stroke
     if right - left > 2 or not 8 <= bottom - top <= 32:
         return True
-    if bottom <= target[1] - 8 or top >= target[3] + 8:
-        return True  # an unrelated blink cannot explain noise at the target
     old, new = a.crop(stroke), b.crop(stroke)
     if not any(ImageChops.subtract(light, dark).getextrema()[0] > 48 for light, dark in ((old, new), (new, old))):
         return True
 
-    # Subsampled colour can bleed farther than luma. Bound both the peak
-    # and the average residual so a tint or highlight still invalidates the click.
-    # A twice-encoded blue caret across a block boundary averaged 6.14
-    # luma levels at quality 70 (see the 14px regression case).
+    # A blink outside the target must not relax the rest of the patch.
+    # Measure each region separately, without diluting either mean.
+    halo = Image.new("L", rgb.size)
+    halo.paste(255, (left - 8, top - 8, right + 8, bottom + 8))
+    near = halo.crop(target)
+    if not near.getbbox():
+        return True
     rgb.paste(0, stroke)
     delta.paste(0, stroke)
-    residual = rgb.crop(target)
+    patch = rgb.crop(target)
+    outside = ImageChops.invert(near)
+    if outside.getbbox() and not _micro_noise(patch, outside):
+        return True
+
+    # A twice-encoded blue caret can leave 6.14 mean luma levels at
+    # quality 70. A solid 3x3 residual, unlike ringing, can be a small icon.
+    residual = ImageStat.Stat(patch, near)
+    luma = delta.crop(target)
     return (
-        max(hi for _, hi in residual.getextrema()) > 72
-        or max(ImageStat.Stat(residual).mean) > 12
-        or ImageStat.Stat(delta.crop(target)).mean[0] > 7
+        max(hi for _, hi in residual.extrema) > 72
+        or max(residual.mean) > 12
+        or ImageStat.Stat(luma, near).mean[0] > 7
+        or luma.filter(ImageFilter.MinFilter(3)).getextrema()[1] > 20
     )
 
 
@@ -120,8 +140,7 @@ def stale(cmd, frame, latest, now):
             u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
             box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
             return before.crop(box).tobytes() != after.crop(box).tobytes()
-        context = (x - 16, y - 40, x + 17, y + 41)
-        return _click_changed(before.crop(context).convert("RGB"), after.crop(context).convert("RGB"))
+        return _click_changed(before, after, x, y)
 
 
 def _reported_name(name: str) -> str:

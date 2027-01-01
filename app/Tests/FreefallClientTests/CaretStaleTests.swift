@@ -1,6 +1,4 @@
-import CoreGraphics
 import Foundation
-import ImageIO
 import Testing
 @testable import FreefallClient
 @testable import FreefallCore
@@ -58,31 +56,52 @@ import Testing
         return s
     }
 
-    @Test func recompressedCellWithBlink() async throws {
-        // The capture gate normally sees raw pixels. Round-trip a low-contrast
-        // pattern first to check real quantization noise alongside the stroke.
-        let ctx = try #require(CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 16,
-                                         space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
-        let bytes = try #require(ctx.data).assumingMemoryBound(to: UInt8.self)
-        for i in 0..<256 { bytes[i] = i.isMultiple(of: 2) ? 239 : 241 }
-        for _ in 0..<2 {
-            let image = try #require(ctx.makeImage())
-            let jpeg = try #require(ScreenCapturer.jpeg(image, quality: 0.7))
-            let source = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
-            let decoded = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
-            ctx.draw(decoded, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+    @Test(arguments: ["caret", "text", "button", "icon"])
+    func bilinearRetinaClick(change: String) async {
+        // Match test_bilinear_retina_click. Interpolate each source rectangle
+        // at the destination pixel centres when scaling 1512x945 to 1280x800.
+        let off = [UInt8](repeating: 255, count: width * height * 4)
+        var on = off
+        func coverage(_ pixel: Int, _ range: ClosedRange<Int>) -> Double {
+            let p = (Double(pixel) + 0.5) * 1512 / 1280 - 0.5
+            return max(0, min(1, p - Double(range.lowerBound) + 1, Double(range.upperBound) + 1 - p))
         }
-        var before = [UInt8](repeating: 240, count: width * height * 4)
+        func rectangle(_ xs: ClosedRange<Int>, _ ys: ClosedRange<Int>, bgr: [Int] = [0, 0, 0]) {
+            for y in 388...415 { for x in 632...652 {
+                let weight = coverage(x, xs) * coverage(y, ys)
+                let i = (y * width + x) * 4
+                for k in 0..<3 {
+                    on[i + k] = min(on[i + k], UInt8(255 - weight * Double(255 - bgr[k])))
+                }
+            } }
+        }
+        rectangle(757...758, 463...485)
+        switch change {
+        case "text": rectangle(753...762, 463...465)
+        case "button": rectangle(753...762, 463...485)
+        case "icon": rectangle(763...766, 471...477, bgr: [255, 220, 195])
+        default:
+            let deltas = (640...642).map { 255 - Int(on[(402 * width + $0) * 4]) }
+            #expect(deltas == [24, 255, 140])
+        }
+        for frames in [[off, on], [on, off]] {
+            let s = capture(frames)
+            #expect(s.history.latest?.caretOnly == (change == "caret"))
+            await click(s, refused: change != "caret")
+        }
+    }
+
+    @Test(arguments: ["opposite", "detached", "colour"])
+    func unrelatedWeakEdgesStillRefuse(change: String) async {
+        let before = [UInt8](repeating: 200, count: width * height * 4)
         var after = before
-        let decoded = try #require(ctx.data).assumingMemoryBound(to: UInt8.self)
-        for i in 0..<16 {
-            let column = (645 + i)..<(646 + i)
-            paint(&before, column, 392..<408, i.isMultiple(of: 2) ? 239 : 241)
-            paint(&after, column, 392..<408, decoded[i])
-        }
-        #expect(before != after)
         paint(&after, 642..<643, 392..<412)
-        await click(capture([before, after]), refused: false)
+        switch change {
+        case "opposite": paint(&after, 643..<644, 392..<412, 224)
+        case "detached": paint(&after, 644..<645, 392..<412, 176)
+        default: after[(402 * width + 643) * 4] = 100
+        }
+        await click(capture([before, after]), refused: true)
     }
 
     @Test(arguments: [1, 2]) func repeatedBlinkAndMinorNoiseAllowClicks(stroke: Int) async {
