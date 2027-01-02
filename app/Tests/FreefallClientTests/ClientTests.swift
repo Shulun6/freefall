@@ -1175,8 +1175,9 @@ import Testing
         #expect(results[2].preDispatchRefusal == true)
 
         // 4. stale_target in pump (pixel frame changed since frame_seq)
-        s.history.record(seq: 1, ts: 1.0, changedRect: [])
-        s.history.record(seq: 2, ts: 1.5, changedRect: [100, 100, 50, 50])
+        let now = s.clock.now()
+        s.history.record(seq: 1, ts: now - 2, changedRect: [])
+        s.history.record(seq: 2, ts: now - 1, changedRect: [100, 100, 50, 50])
         s.queue.append(WireCommand(cmdID: "c4", line: "click 120 120", frameSeq: 1, mode: "dry-run"))
         s.pump()
         #expect(results.count == 4)

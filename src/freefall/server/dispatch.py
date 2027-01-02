@@ -7,7 +7,7 @@ import uuid
 from contextlib import suppress
 from io import BytesIO
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageFilter, ImageStat
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
@@ -59,31 +59,88 @@ def crop_png(frame, a):
 READS_ITS_FRAME = frozenset({"inspect"})
 
 
+def _micro_noise(rgb: Image.Image, mask: Image.Image | None = None) -> bool:
+    stats = ImageStat.Stat(rgb, mask)
+    return max(hi for _, hi in stats.extrema) <= 6 and max(stats.mean) <= 2
+
+
+def _click_changed(before: Image.Image, after: Image.Image, x: int, y: int) -> bool:
+    """Check the visible part of the 17x17 target. Use extra context to
+    distinguish the ends of a caret from a divider or moving window."""
+    if not (0 <= x < before.width and 0 <= y < before.height):
+        return True
+    context = (x - 16, y - 40, x + 17, y + 41)
+    # In context coordinates the click is (16, 40). Never average in PIL's
+    # black padding when a click is close to the edge of the screen.
+    target = (max(8, 16 - x), max(32, 40 - y), min(25, 16 + before.width - x), min(49, 40 + before.height - y))
+    before, after = before.crop(context).convert("RGB"), after.crop(context).convert("RGB")
+    rgb = ImageChops.difference(before, after)
+    if _micro_noise(rgb.crop(target)):
+        return False
+
+    # JPEG ringing can extend across an 8px block. Require a solid, high
+    # contrast stroke, all appearing or all disappearing, before allowing it.
+    a, b = before.convert("L"), after.convert("L")
+    delta = ImageChops.difference(a, b)
+    stroke = delta.point(lambda d: 255 if d > 48 else 0).getbbox()
+    if not stroke:
+        return True
+    left, top, right, bottom = stroke
+    if right - left > 2 or not 8 <= bottom - top <= 32:
+        return True
+    old, new = a.crop(stroke), b.crop(stroke)
+    if not any(ImageChops.subtract(light, dark).getextrema()[0] > 48 for light, dark in ((old, new), (new, old))):
+        return True
+
+    # A blink outside the target must not relax the rest of the patch.
+    # Measure each region separately, without diluting either mean.
+    halo = Image.new("L", rgb.size)
+    halo.paste(255, (left - 8, top - 8, right + 8, bottom + 8))
+    near = halo.crop(target)
+    if not near.getbbox():
+        return True
+    rgb.paste(0, stroke)
+    delta.paste(0, stroke)
+    patch = rgb.crop(target)
+    outside = ImageChops.invert(near)
+    if outside.getbbox() and not _micro_noise(patch, outside):
+        return True
+
+    # A twice-encoded blue caret can leave 6.14 mean luma levels at
+    # quality 70. A solid 3x3 residual, unlike ringing, can be a small icon.
+    residual = ImageStat.Stat(patch, near)
+    luma = delta.crop(target)
+    return (
+        max(hi for _, hi in residual.extrema) > 72
+        or max(residual.mean) > 12
+        or ImageStat.Stat(luma, near).mean[0] > 7
+        or luma.filter(ImageFilter.MinFilter(3)).getextrema()[1] > 20
+    )
+
+
 def stale(cmd, frame, latest, now):
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
     if cmd.verb in READS_ITS_FRAME:
         return False  # posts no input; its zoom comes from the turn's own frame (public #938)
     point = target(cmd, frame)
-    if not point or latest is frame or now - frame.t <= 1.5:
+    if not point or latest is frame:
         return False
-    if (frame.width, frame.height, frame.meta.get("display")) != (
-        latest.width,
-        latest.height,
-        latest.meta.get("display"),
+    if (frame.width, frame.height) != (latest.width, latest.height) or any(
+        frame.meta.get(k) != latest.meta.get(k) for k in ("display", "scale", "region", "windows")
     ):
         return True
+    if now - frame.t <= 1.5:
+        return False
     if frame.jpeg == latest.jpeg:
         return False
     x, y = point["x"], point["y"]
-    u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
-    box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
-
-    def pixels(f):
-        with Image.open(BytesIO(f.jpeg)) as im:
-            return im.crop(box).tobytes()
-
-    return pixels(frame) != pixels(latest)
+    with Image.open(BytesIO(frame.jpeg)) as before, Image.open(BytesIO(latest.jpeg)) as after:
+        if cmd.verb not in ("click", "double"):
+            u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
+            box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
+            return before.crop(box).tobytes() != after.crop(box).tobytes()
+        return _click_changed(before, after, x, y)
 
 
 def _reported_name(name: str) -> str:
