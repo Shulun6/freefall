@@ -294,6 +294,57 @@ import Testing
         #expect(refused([base], 50, 50))
     }
 
+    /// Quartz reported this 17 x 23 pt window over the pointer during repeated clicks.
+    private var cursorRow: [String: Any] {
+        var cursor = row(173, layer: 2_147_483_630, 87, 244, 17, 23, number: 3, name: "Window Server")
+        cursor[kCGWindowName as String] = "Cursor"
+        return cursor
+    }
+
+    @Test func clickStackSkipsOnlyTheSystemCursor() {
+        let target = row(500, layer: 0, 0, 0, 800, 600, name: "FixtureApp")
+        func stack(_ top: [String: Any]) -> [StackedWindow] {
+            Executor.clickStack([top, target], targets: [500], own: 700, ownClickThrough: [], ownTakingClicks: [])
+        }
+        let visible = stack(cursorRow)
+        #expect(visible.first?.isTarget == true)
+        #expect(CaptureSource.offTarget([OSEvent(.mouseDown, x: 91.2, y: 248)], stack: visible, pointer: (0, 0)) == nil)
+
+        // Change one attribute at a time, keeping the exact cursor bounds.
+        let level = Int(CGWindowLevelForKey(.cursorWindow))
+        let changes: [(CFString, Any?)] = [
+            (kCGWindowOwnerName, "OtherApp"), (kCGWindowName, "Overlay"), (kCGWindowName, nil),
+            (kCGWindowLayer, level - 1), (kCGWindowLayer, level + 1),
+        ]
+        for (key, value) in changes {
+            var other = cursorRow
+            other[key as String] = value
+            #expect(stack(other).first?.isTarget == false)
+        }
+    }
+
+    @Test func clickStackStillBlocksWindowsUnderTheCursor() {
+        let target = row(500, layer: 0, 0, 0, 800, 600, name: "FixtureApp")
+        let mapping = Mapping(shotW: 1000, shotH: 750, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 800, heightPt: 600, scale: 1))
+        for (owner, title, layer) in [
+            ("Window Server", "Menu Bar", 24), ("Window Server", "Lock Screen", 1000),
+            ("UserNotificationCenter", "", 8), ("CoreServicesUIAgent", "", 8), ("SecurityAgent", "", 8),
+            ("Notification Center", "Notification Center", 23), ("Dock", "Dock", 20), ("OtherApp", "", 0),
+        ] {
+            var blocker = row(600, layer: layer, 0, 240, 800, 24, name: owner)
+            blocker[kCGWindowName as String] = title
+            let stack = Executor.clickStack([cursorRow, blocker, target], target: 500, own: 700, ownClickThrough: [], ownTakingClicks: [])
+            #expect(stack.first == StackedWindow(x: 0, y: 240, w: 800, h: 24, isTarget: false, owner: owner))
+            let poster = RecordingPoster()
+            let ex = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
+            ex.windowStack = { stack }
+            let result = ex.execute(.click(x: 114, y: 310, button: .left, count: 1), mapping: mapping)
+            #expect(result.preDispatchRefusal && result.error == "off_target_window: blocked by another app's window")
+            #expect(result.localNote == "Blocked by \(owner)")
+            #expect(poster.log.isEmpty && ex.postedCount == 0)
+        }
+    }
+
     /// macOS 15 exposes fullscreen click-through system containers for Notification Center
     /// (layer 23) and Dock (layer 20). Skip only those fullscreen backdrops; real banners,
     /// the visible Dock bar, and UserNotificationCenter privacy dialogs must still block.
@@ -1138,7 +1189,7 @@ import Testing
         #expect(missingOut.preDispatchRefusal == true)
     }
 
-    @Test func clientSessionPreDispatchRefusalsProveZeroInput() {
+    @Test func clientSessionPreDispatchRefusalsProveZeroInput() throws {
         var config = SessionConfig()
         config.mode = .dryRun
         config.captureEnabled = false
@@ -1150,7 +1201,7 @@ import Testing
         // 1. mode_unavailable (wire requests drive on a dry-run session)
         s.queue.append(WireCommand(cmdID: "c1", line: "click 10 20", frameSeq: nil, mode: "drive"))
         s.pump()
-        #expect(results.count == 1)
+        try #require(results.count == 1)
         #expect(results[0].ok == false)
         #expect(results[0].error == "mode_unavailable")
         #expect(results[0].via == "none")
@@ -1159,7 +1210,7 @@ import Testing
         // 2. bad_command (unparseable line before dispatch)
         s.queue.append(WireCommand(cmdID: "c2", line: "not_a_real_verb 1 2", frameSeq: nil, mode: "dry-run"))
         s.pump()
-        #expect(results.count == 2)
+        try #require(results.count == 2)
         #expect(results[1].ok == false)
         #expect(results[1].error?.hasPrefix("bad_command:") == true)
         #expect(results[1].via == "none")
@@ -1168,7 +1219,7 @@ import Testing
         // 3. stale_target in runElement (unknown element table)
         s.queue.append(WireCommand(cmdID: "c3", line: "press #1", frameSeq: nil, mode: "dry-run", element: WireCommand.ElementRef(table: "99", n: 1)))
         s.pump()
-        #expect(results.count == 3)
+        try #require(results.count == 3)
         #expect(results[2].ok == false)
         #expect(results[2].error == "stale_target")
         #expect(results[2].via == "none")
@@ -1177,10 +1228,10 @@ import Testing
         // 4. stale_target in pump (pixel frame changed since frame_seq)
         let now = s.clock.now()
         s.history.record(seq: 1, ts: now - 2, changedRect: [])
-        s.history.record(seq: 2, ts: now - 1, changedRect: [100, 100, 50, 50])
+        s.history.record(seq: 2, ts: now, changedRect: [100, 100, 50, 50])
         s.queue.append(WireCommand(cmdID: "c4", line: "click 120 120", frameSeq: 1, mode: "dry-run"))
         s.pump()
-        #expect(results.count == 4)
+        try #require(results.count == 4)
         #expect(results[3].ok == false)
         #expect(results[3].error == "stale_target")
         #expect(results[3].via == "none")
